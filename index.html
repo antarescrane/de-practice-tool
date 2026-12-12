@@ -10,12 +10,13 @@
 <body>
 <header>
   <h1>DE Practice Tool</h1>
-  <p>231 data engineering interview exercises — SQL, Python, Spark &amp; Pipelines, Modeling, System Design, Stories, DSA — plus a Resume deep-dive tab with 14 bullets (separate from the 231). Self-grading only; no code runs here. Practice data stays in this browser.</p>
+  <p>231 data engineering interview exercises — SQL, Python, Spark &amp; Pipelines, Modeling, System Design, Stories, DSA — plus a Resume deep-dive tab with 14 bullets and a Concepts tab with 27 concept cards (both separate from the 231). Self-grading only; no code runs here. Practice data stays in this browser.</p>
   <nav id="nav">
     <button data-view="today" class="active">Today</button>
     <button data-view="library">Library</button>
     <button data-view="resume">Resume</button>
-    <button data-view="session">Random Session</button>
+    <button data-view="concepts">Concepts</button>
+    <button data-view="session">Session</button>
     <button data-view="log">Log</button>
   </nav>
 </header>
@@ -31,6 +32,7 @@
     <h2>Today <span class="muted" id="today-date"></span></h2>
     <p class="muted">Your daily plan: SQL warm-up, then Python / Spark, then modeling &amp; design, then a story. Weak spots come first; exercises rated Solid graduate out of the matched plan. Tap an item to open it.</p>
     <button type="button" id="today-resume" class="resume-entry"></button>
+    <button type="button" id="today-concepts" class="resume-entry"></button>
     <div id="today-setup">
       <div class="controls">
         <label for="today-size">Session size</label>
@@ -96,6 +98,12 @@
     <div id="resume-detail" style="display:none"></div>
   </section>
 
+  <!-- Concepts -->
+  <section id="view-concepts" class="view">
+    <div id="concepts-list"></div>
+    <div id="concepts-detail" style="display:none"></div>
+  </section>
+
   <!-- Random session -->
   <section id="view-session" class="view">
     <h2>Random Session</h2>
@@ -144,12 +152,13 @@
 </main>
 
 <footer>
-  Static backup of the Muse-hosted DE Practice Tool. 231 exercises, 93 Top-tier (level 3), plus 14 resume bullets in the Resume tab (separate from the 231).
+  Static backup of the Muse-hosted DE Practice Tool. 231 exercises, 93 Top-tier (level 3), plus 14 resume bullets in the Resume tab and 27 concepts in the Concepts tab (both separate from the 231).
   Top-tier here means difficulty level 3 — not the literal "top-tier" tag, which only 56 exercises carry.
   Self-grading only: this copy never runs code. To add exercises, add an entry to the matching
   <code>data/*.json</code> file — no build step.
 </footer>
 
+<div id="concept-overlay" style="display:none" role="dialog" aria-modal="true" aria-label="Concept"></div>
 <script src="app.js"></script>
 </body>
 </html>

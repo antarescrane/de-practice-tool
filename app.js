@@ -12,6 +12,9 @@ var LIBRARY = [];          // all exercises (231)
 var BY_ID = {};
 var RESUME = [];           // 14 resume bullets, separate from the 231 exercises
 var RESUME_BY_ID = {};
+var CONCEPTS = [];
+var CONCEPT_BY_ID = {};
+var CONCEPT_GROUPS = [];
 var GEN = {};              // track -> { trackOpen, topicTalk, followUps }
 var COMMON = null;         // generator.json: anchorClose, conceptBoundary, framingTemplate, hintParagraphTemplate
 
@@ -130,10 +133,17 @@ function loadData() {
     if (!r.ok) throw new Error("data/resume.json");
     return r.json();
   }));
+  jobs.push(fetch("data/concepts.json").then(function (r) {
+    if (!r.ok) throw new Error("data/concepts.json");
+    return r.json();
+  }));
   return Promise.all(jobs).then(function (results) {
     COMMON = results[TRACK_FILES.length];
     RESUME = results[TRACK_FILES.length + 1].bullets || [];
     RESUME.forEach(function (b) { RESUME_BY_ID[b.id] = b; });
+    CONCEPT_GROUPS = results[TRACK_FILES.length + 2].groups || [];
+    CONCEPTS = results[TRACK_FILES.length + 2].concepts || [];
+    CONCEPTS.forEach(function (c) { CONCEPT_BY_ID[c.id] = c; });
     results.slice(0, TRACK_FILES.length).forEach(function (d) {
       GEN[d.track] = d.generator || {};
       d.exercises.forEach(function (ex) {
@@ -158,6 +168,7 @@ function showView(name) {
   if (name === "today") renderToday();
   if (name === "library") renderLibrary();
   if (name === "resume") renderResume();
+  if (name === "concepts") renderConcepts();
 }
 document.querySelectorAll("#nav button").forEach(function (b) {
   b.addEventListener("click", function () { showView(b.dataset.view); });
@@ -193,6 +204,7 @@ function detailHTML(ex, mode) {
   if (ex.anchor === "Concept") {
     h += '<div class="callout blue">Concept — learn, don\'t claim. Study the reasoning here; don\'t present this as a system you\'ve operated in production. The script marks that boundary for you.</div>';
   }
+  h += conceptChipsHTML(ex.id);
   if (a.note) {
     h += '<p class="note-line">Your last note: ' + esc(a.note) + '</p>';
   }
@@ -388,6 +400,8 @@ function bindDetail(container, ex, onRated, onOpen) {
         if (box) box.innerHTML = scriptHTML(container._detailEx, container._length);
         return;
       }
+      var chip = ev.target.closest("[data-concept-open]");
+      if (chip) { openConceptOverlay(chip.dataset.conceptOpen, "Back"); return; }
       var btn = ev.target.closest("[data-same-story]");
       if (!btn) return;
       var targetId = btn.dataset.sameStory;
@@ -473,6 +487,14 @@ function renderToday() {
     resumeEl.innerHTML = '<span class="resume-entry-kicker">Resume deep-dive · ' + solidBullets + '/' + RESUME.length + ' bullets solid</span>'
       + '<span class="resume-entry-title">Every bullet on the resume, with the full story, the code, and the hardest probes behind it.</span>'
       + '<span class="muted">' + (nextBullet ? "Next to drill: " + esc(nextBullet.title) + " →" : "All bullets solid. Re-drill one to keep it sharp →") + '</span>';
+  }
+  var conceptsEl = document.getElementById("today-concepts");
+  if (conceptsEl && CONCEPTS.length) {
+    var solidConcepts = CONCEPTS.filter(function (c) { var a = attempt(c.id); return a && a.rating === "solid"; }).length;
+    var nextConcept = CONCEPTS.filter(function (c) { var a = attempt(c.id); return !a || a.rating !== "solid"; })[0];
+    conceptsEl.innerHTML = '<span class="resume-entry-kicker">Concepts \u00b7 ' + solidConcepts + '/' + CONCEPTS.length + ' solid</span>'
+      + '<span class="resume-entry-title">The ideas under the stories \u2014 broadcast joins, skew, watermarks, grain \u2014 in plain English, with the probe they\'ll ask.</span>'
+      + '<span class="muted">' + (nextConcept ? "Next to learn: " + esc(nextConcept.title) + " \u2192" : "All concepts solid. Re-drill one to keep it sharp \u2192") + '</span>';
   }
   document.getElementById("today-date").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   var ids = getTodayPlan();
@@ -722,14 +744,17 @@ function renderLog() {
   var exerciseAttempted = Object.keys(attempts).filter(function (id) { return BY_ID[id]; }).length;
   var resumeSolid = RESUME.filter(function (b) { return attempts[b.id] && attempts[b.id].rating === "solid"; }).length;
   var resumeDrilled = RESUME.filter(function (b) { return attempts[b.id] && attempts[b.id].rating; }).length;
+  var conceptSolid = CONCEPTS.filter(function (c) { return attempts[c.id] && attempts[c.id].rating === "solid"; }).length;
+  var conceptDrilled = CONCEPTS.filter(function (c) { return attempts[c.id] && attempts[c.id].rating; }).length;
   document.getElementById("log-streak").innerHTML =
     '<p><b>' + streak + '-day streak</b> · ' + totalDays + ' day' + (totalDays === 1 ? '' : 's') + ' practiced · '
     + exerciseAttempted + ' exercises attempted of ' + LIBRARY.length + '.</p>'
-    + '<p class="muted">Resume bullets: ' + resumeSolid + '/' + RESUME.length + ' solid · ' + resumeDrilled + ' drilled.</p>';
+    + '<p class="muted">Resume bullets: ' + resumeSolid + '/' + RESUME.length + ' solid · ' + resumeDrilled + ' drilled.</p>'
+    + '<p class="muted">concepts: ' + conceptSolid + '/' + CONCEPTS.length + ' solid · ' + conceptDrilled + ' drilled</p>';
 
   var weak = Object.keys(attempts).filter(function (id) {
     return attempts[id].rating === "rough" || attempts[id].rating === "getting";
-  }).map(function (id) { return BY_ID[id]; }).filter(Boolean);
+  }).map(function (id) { return BY_ID[id] || CONCEPT_BY_ID[id]; }).filter(Boolean);
   weak.sort(function (a, b) {
     var ra = attempts[a.id].rating, rb = attempts[b.id].rating;
     return (ra === "rough" ? 0 : 1) - (rb === "rough" ? 0 : 1);
@@ -738,15 +763,19 @@ function renderLog() {
   weakEl.innerHTML = weak.length ? weak.map(function (ex) {
     var a = attempts[ex.id];
     return '<button class="weak-item" data-open="' + esc(ex.id) + '"><b>' + esc(ex.title) + '</b> — '
-      + esc(ex.track) + ' · ' + esc(RATING_LABEL[a.rating]) + ' · ' + esc(a.date || "") + '</button>';
+      + esc(ex.track || ex.group || 'Concept') + ' · ' + esc(RATING_LABEL[a.rating]) + ' · ' + esc(a.date || "") + '</button>';
   }).join("") : '<p class="muted">No weak spots recorded — anything rated Rough or Getting there shows up here.</p>';
   weakEl.querySelectorAll("[data-open]").forEach(function (el) {
-    el.addEventListener("click", function () { showView("library"); openLibDetail(el.dataset.open); });
+    el.addEventListener("click", function () {
+      if (CONCEPT_BY_ID[el.dataset.open]) openConceptOverlay(el.dataset.open, "Back");
+      else { showView("library"); openLibDetail(el.dataset.open); }
+    });
   });
 
   var cov = document.getElementById("log-coverage");
   cov.innerHTML = '<div class="coverage">' + '<div class="cov"><b>Resume bullets</b>'
     + resumeDrilled + ' / ' + RESUME.length + ' drilled<br>' + resumeSolid + ' Solid</div>'
+    + '<div class="cov"><b>Concepts</b>' + conceptDrilled + ' / ' + CONCEPTS.length + ' drilled<br>' + conceptSolid + ' Solid</div>'
     + TRACK_ORDER.map(function (t) {
     var list = LIBRARY.filter(function (e) { return e.track === t; });
     var done = list.filter(function (e) { return attempts[e.id]; }).length;
@@ -765,11 +794,16 @@ function renderLog() {
     ? '<table><tr><th>Date</th><th>Exercise</th><th>Rating</th><th>Note</th></tr>' + rows.map(function (r) {
         var ex = BY_ID[r.id];
         var bullet = RESUME_BY_ID[r.id];
-        var title = ex ? ex.title : (bullet ? "Resume: " + bullet.title : r.id);
-        return '<tr><td>' + esc(r.a.date || "") + '</td><td>' + esc(title) + '</td><td>'
+        var concept = CONCEPT_BY_ID[r.id];
+        var title = ex ? ex.title : (bullet ? "Resume: " + bullet.title : (concept ? "Concept: " + concept.title : r.id));
+        var titleHTML = concept ? '<button type="button" class="linklike" data-history-concept="' + esc(concept.id) + '">' + esc(title) + '</button>' : esc(title);
+        return '<tr><td>' + esc(r.a.date || "") + '</td><td>' + titleHTML + '</td><td>'
           + (r.a.rating ? esc(RATING_LABEL[r.a.rating]) : "—") + '</td><td>' + esc(r.a.note || "") + '</td></tr>';
       }).join("") + '</table>'
     : '<p class="muted">No attempts yet. Rate an exercise after working it and it lands here.</p>';
+  hist.querySelectorAll("[data-history-concept]").forEach(function (el) {
+    el.addEventListener("click", function () { openConceptOverlay(el.dataset.historyConcept, "Back"); });
+  });
 }
 
 
@@ -905,6 +939,7 @@ function renderResumeDetail(b) {
       + b.variants.map(function (v) { return '<li>' + esc(v) + '</li>'; }).join("") + '</ul></details>';
   }
   if (b.verify) h += '<div class="callout"><strong>Before you claim it:</strong> ' + esc(b.verify) + '</div>';
+  h += conceptChipsHTML(b.id);
   if (!resumeRevealed) {
     h += '<div class="detail-actions"><button type="button" class="primary" id="resume-reveal">I said it out loud — reveal the deep-dive</button></div>';
   } else {
@@ -921,6 +956,9 @@ function renderResumeDetail(b) {
     + '<span class="muted" id="resume-specifics-status"></span></div>'
     + '</div>';
   el.innerHTML = h;
+  el.querySelectorAll("[data-concept-open]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openConceptOverlay(btn.dataset.conceptOpen, "Back"); });
+  });
   document.getElementById("resume-back").addEventListener("click", function () {
     resumeOpenId = null;
     renderResume();
@@ -974,6 +1012,307 @@ function bindResumeReveal(b) {
   });
 }
 
+
+/* ---------- Concepts ---------- */
+var conceptState = { q: "", group: "All", status: "all" };
+var conceptOpenId = null;
+var conceptProbeRevealed = false;
+var conceptOverlayStack = [];
+
+function conceptsFor(id) {
+  return CONCEPTS.filter(function (c) {
+    return (c.drills || []).some(function (d) { return d.id === id; })
+      || (c.bullets || []).some(function (b) { return b.id === id; });
+  });
+}
+function conceptChipsHTML(id) {
+  var list = conceptsFor(id);
+  if (!list.length) return "";
+  return '<div class="concept-chips"><h4>Concepts behind this — learn the idea, not just the story</h4>'
+    + '<div class="detail-actions">'
+    + list.map(function (c) {
+        return '<button type="button" data-concept-open="' + esc(c.id) + '">' + esc(c.title) + ' →</button>';
+      }).join("") + '</div></div>';
+}
+function conceptStatus(c) {
+  var a = attempt(c.id);
+  return a && a.rating ? a.rating : "never";
+}
+function renderConcepts() {
+  var listEl = document.getElementById("concepts-list");
+  var detailEl = document.getElementById("concepts-detail");
+  if (!listEl) return;
+  if (conceptOpenId && CONCEPT_BY_ID[conceptOpenId]) {
+    listEl.style.display = "none";
+    detailEl.style.display = "";
+    detailEl.innerHTML = conceptDetailHTML(CONCEPT_BY_ID[conceptOpenId], "Concepts");
+    bindConceptDetail(detailEl, CONCEPT_BY_ID[conceptOpenId], function () {
+      conceptOpenId = null;
+      renderConcepts();
+    });
+    return;
+  }
+  detailEl.style.display = "none";
+  listEl.style.display = "";
+  var solidCount = CONCEPTS.filter(function (c) { return conceptStatus(c) === "solid"; }).length;
+  var q = conceptState.q.trim().toLowerCase();
+  var visible = CONCEPTS.filter(function (c) {
+    if (conceptState.group !== "All" && c.group !== conceptState.group) return false;
+    if (conceptState.status !== "all" && conceptStatus(c) !== conceptState.status) return false;
+    if (q) {
+      var hay = (c.title + " " + c.group + " " + c.plain + " " + c.sayIt).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+  var h = '<h2>Concepts</h2>'
+    + '<p class="muted">The ideas underneath the stories. Stories teach you to tell it; this teaches the concept, so when they probe — “why broadcast? when does that break?” — you have the mechanism, not just the anecdote. Plain English first, then how it works, a small example, when it breaks, the probe they\'ll ask, and links back to your story and drills. Cards marked <strong>learn it, don\'t claim it</strong> aren\'t in your recorded work — know them, don\'t pretend you built them.</p>'
+    + '<p class="muted">' + solidCount + ' / ' + CONCEPTS.length + ' concepts solid · '
+    + (CONCEPTS.length ? Math.round((solidCount / CONCEPTS.length) * 100) : 0) + '%</p>'
+    + '<div class="progress" role="progressbar" aria-valuenow="' + solidCount + '" aria-valuemin="0" aria-valuemax="' + CONCEPTS.length + '" aria-label="' + solidCount + ' of ' + CONCEPTS.length + ' concepts solid"><div style="width:' + (CONCEPTS.length ? solidCount / CONCEPTS.length * 100 : 0) + '%"></div></div>'
+    + '<button type="button" class="drill-card" id="concept-drill"><span class="resume-entry-kicker">Random concept drill</span>'
+    + '<span class="resume-entry-title">“Explain broadcast joins. When do they break?”</span>'
+    + '<span class="muted">Weighted toward rough and never-tried concepts. Say the plain-English version out loud before you read the card.</span>'
+    + '<span class="drill-cta">Drill one →</span></button>'
+    + '<div class="controls"><input type="search" id="concept-search" placeholder="Search concepts… (e.g. broadcast, skew, watermark)" aria-label="Search concepts" value="' + esc(conceptState.q) + '"></div>'
+    + '<div class="controls" role="group" aria-label="Filter concepts by group"><div class="chips">'
+    + '<button type="button" class="chip' + (conceptState.group === "All" ? " active" : "") + '" data-concept-group="All">All ' + CONCEPTS.length + '</button>'
+    + CONCEPT_GROUPS.map(function (g) {
+        var n = CONCEPTS.filter(function (c) { return c.group === g; }).length;
+        return '<button type="button" class="chip' + (conceptState.group === g ? " active" : "") + '" data-concept-group="' + esc(g) + '">' + esc(g) + ' ' + n + '</button>';
+      }).join("") + '</div></div>'
+    + '<div class="controls"><label for="concept-status">Status</label>'
+    + '<select id="concept-status" aria-label="Filter concepts by status">'
+    + [["all", "All"], ["never", "Never"], ["rough", "Rough"], ["getting", "Getting there"], ["solid", "Solid"]].map(function (pair) {
+        return '<option value="' + pair[0] + '"' + (conceptState.status === pair[0] ? " selected" : "") + '>' + pair[1] + '</option>';
+      }).join("") + '</select>'
+    + '<span class="muted">' + visible.length + ' of ' + CONCEPTS.length + '</span></div>';
+  if (!visible.length) {
+    h += '<p class="muted">Nothing matches. Clear the search or pick another group.</p>';
+  }
+  CONCEPT_GROUPS.forEach(function (g) {
+    var rows = visible.filter(function (c) { return c.group === g; });
+    if (!rows.length) return;
+    var gSolid = rows.filter(function (c) { return conceptStatus(c) === "solid"; }).length;
+    h += '<h3>' + esc(g) + ' <span class="muted">' + gSolid + '/' + rows.length + ' solid</span></h3><div class="resume-list">';
+    rows.forEach(function (c) {
+      var a = attempt(c.id) || {};
+      var st = conceptStatus(c);
+      var badge = st === "never" ? "never" : st === "solid" ? "✓ solid" : RATING_LABEL[st].toLowerCase();
+      if (a.count && a.count > 1) badge += " ×" + a.count;
+      h += '<button type="button" class="resume-card" data-concept-card="' + esc(c.id) + '">'
+        + '<span class="resume-card-title">' + esc(c.title) + '</span>'
+        + '<span class="resume-card-bullet concept-plain-clamp">' + esc(c.plain) + '</span>'
+        + '<span class="resume-card-meta">'
+        + (c.inYourWork ? '<span class="ready">in your work — story linked</span>' : '<span class="needs">learn it, don\'t claim it</span>')
+        + ' · <span class="badge ' + (st === "never" ? "" : st) + '">' + esc(badge) + '</span>'
+        + '</span></button>';
+    });
+    h += '</div>';
+  });
+  listEl.innerHTML = h;
+  var search = document.getElementById("concept-search");
+  search.addEventListener("input", function () {
+    conceptState.q = search.value;
+    var pos = search.selectionStart;
+    renderConcepts();
+    var again = document.getElementById("concept-search");
+    if (again) { again.focus(); try { again.setSelectionRange(pos, pos); } catch (e) {} }
+  });
+  listEl.querySelectorAll("[data-concept-group]").forEach(function (btn) {
+    btn.addEventListener("click", function () { conceptState.group = btn.dataset.conceptGroup; renderConcepts(); });
+  });
+  document.getElementById("concept-status").addEventListener("change", function (e) {
+    conceptState.status = e.target.value;
+    renderConcepts();
+  });
+  listEl.querySelectorAll("[data-concept-card]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openConceptDetail(btn.dataset.conceptCard); });
+  });
+  document.getElementById("concept-drill").addEventListener("click", drillRandomConcept);
+}
+function drillRandomConcept() {
+  var pool = CONCEPTS.filter(function (c) { return conceptStatus(c) !== "solid"; });
+  var pickFrom = pool.length ? pool : CONCEPTS;
+  var weighted = [];
+  pickFrom.forEach(function (c) {
+    var st = conceptStatus(c);
+    var w = st === "rough" ? 4 : st === "getting" ? 3 : st === "solid" ? 1 : 2;
+    for (var i = 0; i < w; i++) weighted.push(c);
+  });
+  var pick = weighted[Math.floor(Math.random() * weighted.length)];
+  if (pick) openConceptDetail(pick.id);
+}
+function openConceptDetail(id) {
+  conceptOpenId = id;
+  conceptProbeRevealed = false;
+  renderConcepts();
+  document.getElementById("view-concepts").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function conceptDetailHTML(c, backLabel) {
+  var a = attempt(c.id) || {};
+  var h = '<div class="focus concept-detail">'
+    + '<button type="button" data-concept-back>← ' + esc(backLabel) + '</button>'
+    + '<p class="muted">' + esc(c.group.toUpperCase()) + ' · '
+    + (c.inYourWork ? 'IN YOUR WORK — STORY LINKED BELOW' : 'CONCEPT — LEARN IT, DON\'T CLAIM IT') + '</p>'
+    + '<h3>' + esc(c.title) + '</h3>';
+  if (a.rating) {
+    h += '<p class="muted">last: ' + esc(RATING_LABEL[a.rating].toLowerCase())
+      + (a.count ? ' · ' + a.count + ' attempt' + (a.count === 1 ? '' : 's') : '') + '</p>';
+  }
+  h += '<h4>IN PLAIN ENGLISH — SAY THIS FIRST</h4><p>' + esc(c.plain) + '</p>'
+    + '<h4>HOW IT WORKS</h4>'
+    + (c.explain || []).map(function (para) { return '<p>' + esc(para) + '</p>'; }).join("")
+    + '<div class="callout blue"><strong>MENTAL MODEL</strong> ' + esc(c.mentalModel) + '</div>'
+    + '<h4>SEE IT — SMALL EXAMPLE</h4>'
+    + '<p class="tech-lang">' + esc(c.example.lang) + '</p>'
+    + '<pre class="tech-code">' + esc(c.example.code) + '</pre>'
+    + '<ul>' + (c.example.walkthrough || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("") + '</ul>'
+    + '<div class="use-breaks"><div><h4>USE IT WHEN</h4><ul>'
+    + (c.useWhen || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("")
+    + '</ul></div><div><h4>IT BREAKS WHEN</h4><ul>'
+    + (c.breaksWhen || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("")
+    + '</ul></div></div>'
+    + '<h4>SAY IT IN THE INTERVIEW — ~30 SECONDS</h4>'
+    + '<div class="high-level"><p>' + esc(c.sayIt) + '</p></div>'
+    + '<h4>THE PROBE THEY\'LL ASK</h4>'
+    + '<div class="detail-actions"><button type="button" class="primary" data-probe-toggle>'
+    + (conceptProbeRevealed ? 'Hide answers' : 'I answered out loud — reveal') + '</button></div>'
+    + (c.probes || []).map(function (probe) {
+        return '<p class="probe-q">“' + esc(probe.q) + '”</p>'
+          + (conceptProbeRevealed ? '<p>' + esc(probe.a) + '</p>' : '');
+      }).join("")
+    + (conceptProbeRevealed ? '' : '<p class="muted">Answer each one out loud first, then reveal and compare.</p>');
+  var bullets = c.bullets || [], drills = c.drills || [];
+  if (bullets.length || drills.length) {
+    h += '<h4>' + (c.inYourWork ? 'YOUR STORY + DRILLS FOR THIS CONCEPT' : 'DRILL IT — AND KNOW IT\'S NOT YOUR STORY YET') + '</h4>'
+      + '<div class="detail-actions">'
+      + bullets.map(function (b) {
+          return '<button type="button" data-concept-bullet="' + esc(b.id) + '">Resume: ' + esc(b.label) + ' →</button>';
+        }).join("")
+      + drills.map(function (d) {
+          return '<button type="button" data-concept-drill-link="' + esc(d.id) + '">' + esc(d.label) + ' →</button>';
+        }).join("") + '</div>';
+  }
+  if ((c.related || []).length) {
+    h += '<h4>READ NEXT</h4><div class="detail-actions">'
+      + c.related.filter(function (id) { return CONCEPT_BY_ID[id]; }).map(function (id) {
+          return '<button type="button" data-concept-related="' + esc(id) + '">' + esc(CONCEPT_BY_ID[id].title) + ' →</button>';
+        }).join("") + '</div>';
+  }
+  h += '<h4>HOW WELL DO YOU KNOW THIS ONE?</h4>'
+    + '<div class="rate-row" role="group" aria-label="Rate this concept">'
+    + ["rough", "getting", "solid"].map(function (r) {
+        return '<button type="button" data-concept-rate="' + r + '"' + (a.rating === r ? ' class="rated-' + r + '"' : "") + '>' + RATING_LABEL[r] + '</button>';
+      }).join("") + '</div>'
+    + '<p class="muted" data-concept-logged role="status"></p>'
+    + '<h4>PRACTICE NOTE — what tripped you up on this concept</h4>'
+    + '<textarea class="pnote" data-concept-note placeholder="The part you couldn\'t explain cleanly…">' + esc(a.note || "") + '</textarea>'
+    + '<div class="detail-actions"><button type="button" class="primary" data-concept-save-note>Save note</button>'
+    + '<span class="muted" data-concept-note-status></span></div>';
+  if (a.history && a.history.length) {
+    h += '<h4>History</h4><ul>' + a.history.slice(-8).reverse().map(function (entry) {
+      return '<li>' + esc(RATING_LABEL[entry.rating] || entry.rating) + ' · ' + esc(entry.date || "") + '</li>';
+    }).join("") + '</ul>';
+  }
+  return h + '</div>';
+}
+function bindConceptDetail(container, c, onBack) {
+  var back = container.querySelector("[data-concept-back]");
+  if (back) back.addEventListener("click", onBack);
+  var toggle = container.querySelector("[data-probe-toggle]");
+  if (toggle) toggle.addEventListener("click", function () {
+    conceptProbeRevealed = !conceptProbeRevealed;
+    rerenderConcept(container, c, onBack);
+  });
+  container.querySelectorAll("[data-concept-related]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      conceptProbeRevealed = false;
+      var next = CONCEPT_BY_ID[btn.dataset.conceptRelated];
+      if (!next) return;
+      if (container.id === "concept-overlay") {
+        conceptOverlayStack.push(c.id);
+        renderConceptOverlay(next);
+      } else {
+        conceptOpenId = next.id;
+        renderConcepts();
+      }
+    });
+  });
+  container.querySelectorAll("[data-concept-drill-link]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      closeConceptOverlay();
+      showView("library");
+      openLibDetail(btn.dataset.conceptDrillLink);
+    });
+  });
+  container.querySelectorAll("[data-concept-bullet]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      closeConceptOverlay();
+      showView("resume");
+      openResumeDetail(btn.dataset.conceptBullet);
+    });
+  });
+  container.querySelectorAll("[data-concept-rate]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var att = state.attempts[c.id] = state.attempts[c.id] || {};
+      att.rating = btn.dataset.conceptRate;
+      att.date = todayStr();
+      att.count = (att.count || 0) + 1;
+      att.history = att.history || [];
+      att.history.push({ rating: att.rating, date: att.date });
+      saveState();
+      container.querySelectorAll("[data-concept-rate]").forEach(function (x) {
+        x.className = x.dataset.conceptRate === att.rating ? "rated-" + att.rating : "";
+      });
+      var logged = container.querySelector("[data-concept-logged]");
+      if (logged) logged.textContent = "Logged as " + RATING_LABEL[att.rating] + ".";
+    });
+  });
+  var saveNote = container.querySelector("[data-concept-save-note]");
+  if (saveNote) saveNote.addEventListener("click", function () {
+    var att = state.attempts[c.id] = state.attempts[c.id] || {};
+    att.note = container.querySelector("[data-concept-note]").value;
+    saveState();
+    var status = container.querySelector("[data-concept-note-status]");
+    if (status) status.textContent = "Saved in this browser.";
+  });
+}
+function rerenderConcept(container, c, onBack) {
+  if (container.id === "concept-overlay") { renderConceptOverlay(c); return; }
+  container.innerHTML = conceptDetailHTML(c, "Concepts");
+  bindConceptDetail(container, c, onBack);
+}
+function renderConceptOverlay(c) {
+  var overlay = document.getElementById("concept-overlay");
+  overlay.innerHTML = conceptDetailHTML(c, "Back");
+  overlay.style.display = "";
+  document.body.classList.add("overlay-open");
+  bindConceptDetail(overlay, c, function () {
+    if (conceptOverlayStack.length) {
+      var prev = CONCEPT_BY_ID[conceptOverlayStack.pop()];
+      conceptProbeRevealed = false;
+      if (prev) { renderConceptOverlay(prev); return; }
+    }
+    closeConceptOverlay();
+  });
+  overlay.scrollTop = 0;
+}
+function openConceptOverlay(id, backLabel) {
+  var c = CONCEPT_BY_ID[id];
+  if (!c) return;
+  conceptProbeRevealed = false;
+  conceptOverlayStack = [];
+  renderConceptOverlay(c);
+}
+function closeConceptOverlay() {
+  var overlay = document.getElementById("concept-overlay");
+  if (overlay) { overlay.style.display = "none"; overlay.innerHTML = ""; }
+  document.body.classList.remove("overlay-open");
+  conceptOverlayStack = [];
+}
+
+
 /* ---------- wire up controls ---------- */
 document.getElementById("lib-search").addEventListener("input", function (e) {
   libState.q = e.target.value;
@@ -1005,6 +1344,8 @@ document.getElementById("today-reroll").addEventListener("click", function () {
   renderToday();
 });
 document.getElementById("today-start").addEventListener("click", startTodayRun);
+var todayConceptsBtn = document.getElementById("today-concepts");
+if (todayConceptsBtn) todayConceptsBtn.addEventListener("click", function () { conceptOpenId = null; showView("concepts"); });
 var todayResumeBtn = document.getElementById("today-resume");
 if (todayResumeBtn) todayResumeBtn.addEventListener("click", function () { resumeOpenId = null; showView("resume"); });
 document.getElementById("today-prev").addEventListener("click", function () { advanceTodayRun(-1); });
@@ -1033,6 +1374,7 @@ loadData().then(function () {
   renderToday();
   renderLibrary();
   renderResume();
+  renderConcepts();
 }).catch(function (err) {
   document.getElementById("loading").style.display = "none";
   document.getElementById("load-error").style.display = "";

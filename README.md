@@ -5,16 +5,18 @@ exercises, for GitHub Pages. No build step, no server, no code execution.
 
 ## What's in here
 
-- `index.html` — the app shell (Today / Library / Resume / Random Session / Log)
+- `index.html` — the app shell (Today / Library / Resume / Concepts / Session / Log)
 - `app.js` — all the logic; fetches the JSON files below and renders everything
 - `styles.css` — plain CSS, no dependencies
 - `data/*.json` — one file per track (sql, python, spark, modeling, design,
   stories, dsa), `generator.json` (shared script-composition material:
   anchor closes, framing/hint templates, concept-boundary paragraph), and
-  `resume.json` (the 14 resume bullets — separate from the 231 exercises)
+  `resume.json` (the 14 resume bullets — separate from the 231 exercises),
+  and `concepts.json` (the 27 concept cards — also separate from the 231)
 
 231 exercises, 93 Top-tier (difficulty level 3), **plus 14 resume bullets**
-in the Resume tab. The bullets are not part of the 231 exercise count. Top-tier is defined by
+in the Resume tab and **27 concepts** in the Concepts tab. Neither the
+bullets nor the concepts are part of the 231 exercise count. Top-tier is defined by
 **level**, not by the literal `"top-tier"` tag — only 56 exercises carry that
 tag (the 36 top-tier-set exercises use `"top-tier-set"` / `"netflix-airbnb-bar"`
 instead, and `sql-cdc-merge` has no such tag). The ★ Top-tier filter keys off
@@ -27,7 +29,9 @@ level 3, so the counts agree.
   exercises rated Solid graduate out. Plan is saved for the day; re-roll
   rebuilds it. Focuses: Mixed, ★ Top-tier prep (level 3 only), DSA focus.
   Sizes 4 / 6 / 8 / 10. A Resume deep-dive entry at the top shows
-  bullets-solid progress (x/14) and the next bullet to drill.
+  bullets-solid progress (x/14) and the next bullet to drill, and a Concepts
+  card below it shows concepts-solid progress (x/27) and the next concept
+  to learn.
 - **Library** — all 231 exercises with search, track/topic/level filters, and
   a ★ Top-tier filter.
 - **Resume** — every bullet across all three resume versions: 14 unique
@@ -43,11 +47,29 @@ level 3, so the counts agree.
   ready to defend now; 8 are marked "needs your specifics" with bracketed
   slots (baselines/names only Shawn knows) rather than invented details.
   No company names in the resume data.
-- **Random Session** — pick a pool (all, Top-tier, weak spots, per-track) and
+- **Concepts** — 27 concept cards across Spark & distributed compute,
+  Snowflake & SQL, Pipelines & reliability, Modeling, and Streaming &
+  system design (broadcast join, shuffle, skew/salting, VARIANT
+  extract-once, clustering/pruning, grain/fan-out, CDC/MERGE, DECIMAL vs
+  FLOAT, idempotency, watermarks/late data, CAP, Lambda/Kappa, star vs
+  one-big-table vs Data Vault, Kafka partitions, and more). Each card:
+  plain English first, how it works, a mental model, a small code example
+  with walkthrough, when to use it and when it breaks, a ~30-second say-it
+  version, the interview probe with its exact answer hidden until reveal,
+  and links back to the story, resume bullet, and drills where it appears.
+  Lambda/Kappa and CAP are marked "learn it, don't claim it"; the other 25
+  tie to recorded work. Story/exercise and resume-bullet pages show
+  "Concepts behind this" chips that open the concept as an overlay without
+  losing your place. Rough / Getting there / Solid rating and a practice
+  note per concept, both saved in localStorage. Search, group and status
+  filters, plus a random concept drill weighted toward rough and
+  never-tried concepts.
+- **Session** (random session) — pick a pool (all, Top-tier, weak spots, per-track) and
   a size; exercises come one at a time.
 - **Log** — streak, per-track coverage plus resume-bullet coverage
-  (x/14 solid, drilled count), weak spots, full history (resume drills show
-  as "Resume: <bullet title>"). Stored in the browser's localStorage only;
+  (x/14 solid, drilled count) and concepts coverage (x/27 solid, drilled
+  count), weak spots, full history (resume drills show as
+  "Resume: <bullet title>", concept drills as "Concept: <concept title>"). Stored in the browser's localStorage only;
   nothing leaves the device.
 - **Each exercise** — schema/context inline, answer box (draft saved as you
   type), hint, revealable interview script ("say it like this": open, talk,
@@ -129,6 +151,14 @@ fields; their standard length is the composed interview script.
 (`deep` / `verify`), optional `verify`, `highLevel[]`, `standard[]`,
 `long[]`, `tech[]`, `details`, `danger[]` (`{q, a}` hardest probes), and
 `related[]` (`{id, label}` library drills).
+`data/concepts.json` holds `groups[]` and `concepts[]`: `id`, `title`,
+`group`, `plain`, `explain[]`, `mentalModel`, `example`
+(`{lang, code, walkthrough[]}`), `useWhen[]`, `breaksWhen[]`,
+`probes[]` (`{q, a}`), `sayIt`, `inYourWork` (false = "learn it, don't
+claim it"), `drills[]` and `bullets[]` (`{id, label}` links; story links
+are `story-*` drill ids), and `related[]` (read-next concept ids). The
+"Concepts behind this" chips are the inverse index over `drills` +
+`bullets`.
 Generator material per track lives in the same file under `generator`
 (`trackOpen`, `topicTalk`, `followUps`). Shared material lives in
 `data/generator.json`.

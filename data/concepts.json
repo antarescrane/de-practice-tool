@@ -1,0 +1,1923 @@
+{
+ "groups": [
+  "Spark & distributed compute",
+  "Snowflake & SQL",
+  "Pipelines & reliability",
+  "Modeling",
+  "Streaming & system design"
+ ],
+ "concepts": [
+  {
+   "breaksWhen": [
+    "The 'small' table grows (a dimension that quietly became a fact). Broadcast OOMs instead of degrading — monitor the size, don't just hint and forget.",
+    "Both sides are large: broadcasting either one is impossible; you need a shuffle join and good partitioning instead.",
+    "The small side is small in rows but wide (big strings/blobs) — bytes are what matter, not row count."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-broadcast-join",
+     "label": "Broadcast joins drill"
+    },
+    {
+     "id": "spark-shipment-skew",
+     "label": "Shipment job skew diagnosis"
+    },
+    {
+     "id": "spark-join-strategies",
+     "label": "Join strategies"
+    },
+    {
+     "id": "story-databricks-shipment",
+     "label": "Story: Databricks shipment job"
+    }
+   ],
+   "example": {
+    "code": "from pyspark.sql.functions import broadcast\n\n# shipments: huge fact. carriers: small dimension (hundreds of rows).\nresult = shipments.join(\n    broadcast(carriers),          # copy carriers to every executor\n    on=\"carrier_id\",\n    how=\"left\",\n)\n# No shuffle of shipments. Each executor hash-looks-up carrier_id\n# in its local copy of carriers.",
+    "lang": "PySpark · shipment fact ⋈ carrier dimension",
+    "walkthrough": [
+     "broadcast(carriers) is the hint: this side is small, ship it everywhere.",
+     "shipments stays partitioned exactly as it was — no network shuffle of the big side, no sort.",
+     "Left join still works: a shipment with no matching carrier keeps its row, carrier columns null.",
+     "Check it in the plan: you want BroadcastHashJoin, and no Exchange (shuffle) on the shipments side."
+    ]
+   },
+   "explain": [
+    "A normal (sort-merge) join has to get matching keys onto the same executor, so Spark shuffles both tables by join key — that's network traffic, disk spill, and a stage boundary where everything waits. A broadcast join skips that: the small table is collected to the driver, shipped whole to every executor, and each executor joins its slice of the big table against the local copy with a hash lookup. The big table never moves.",
+    "Spark does this automatically when one side is under spark.sql.autoBroadcastJoinThreshold (10 MB by default), and AQE can switch to it at runtime once it sees real sizes. You can also force it with a hint — but forcing is a promise that the table stays small. If it grows past executor memory, the job doesn't get slower, it dies with OOM."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-broadcast-join",
+   "inYourWork": true,
+   "mentalModel": "Don't fly every customer to the one store that has the price list — photocopy the price list and send it to every store.",
+   "plain": "If one side of a join is small, copy it to every machine instead of shuffling the big side across the network to meet it.",
+   "probes": [
+    {
+     "a": "Broadcasting avoids shuffling the big table — the small side is copied to every executor and joined locally. The risk is growth: if that table stops being small, it blows executor memory and the job OOMs rather than slowing down. So I check the actual size, prefer letting AQE decide from runtime stats where I can, and treat a forced hint as something to revisit, not set-and-forget.",
+     "q": "Why broadcast, and what happens if the small table grows?"
+    },
+    {
+     "a": "Read the physical plan: BroadcastHashJoin with a BroadcastExchange on the small side, and no Exchange shuffling the big side. If I see SortMergeJoin, either the size estimate was over threshold or stats were missing — that's when a hint or better stats earn their place.",
+     "q": "How do you know Spark actually broadcast?"
+    }
+   ],
+   "related": [
+    "concept-shuffle",
+    "concept-skew-salting",
+    "concept-aqe"
+   ],
+   "sayIt": "A broadcast join copies the small table to every executor so the big table never shuffles. It's the first thing I check on a slow Spark join — if one side is a dimension, broadcasting it removes the most expensive step. The catch is the small side has to stay small, or you trade a slow job for an OOM.",
+   "title": "Broadcast join",
+   "useWhen": [
+    "One side is genuinely small — a dimension, a lookup, a filtered slice — and fits comfortably in executor memory.",
+    "The big side is already partitioned the way the next step needs, and a shuffle would destroy that.",
+    "Skew: the big side has hot keys, but the small side doesn't need to move at all, so skew never forms."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Shuffle partitions are wrong: too few (200 default) for huge data means giant tasks and spill; too many for small data means scheduling overhead and tiny files. AQE coalescing helps here.",
+    "One key dominates — the shuffle delivers half the data to one executor and the stage waits on it (skew).",
+    "You shuffle data you were about to throw away: filtering after the join/groupBy instead of before."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-shuffle-partitions",
+     "label": "Shuffle partitions"
+    },
+    {
+     "id": "spark-join-strategies",
+     "label": "Join strategies"
+    },
+    {
+     "id": "spark-shipment-skew",
+     "label": "Shipment job skew diagnosis"
+    }
+   ],
+   "example": {
+    "code": "# SHUFFLE: groupBy must gather each carrier's rows together.\nby_carrier = shipments.groupBy(\"carrier_id\").count()\n\n# Cheaper: shrink BEFORE the shuffle — filter + prune columns first,\n# so fewer bytes cross the network.\nby_carrier = (\n    shipments\n    .filter(\"ship_date >= '2026-01-01'\")   # local, no shuffle\n    .select(\"carrier_id\")                  # local, no shuffle\n    .groupBy(\"carrier_id\").count()         # shuffle, but tiny\n)\n\n# Cheapest: if the other side is a small dimension, broadcast it\n# and skip the shuffle entirely (see Broadcast join).",
+    "lang": "PySpark · where the shuffles hide",
+    "walkthrough": [
+     "filter and select are narrow transformations: each executor handles its own rows, nothing moves.",
+     "groupBy is wide: all rows for one carrier_id must meet, so Spark shuffles — that's the stage boundary in the UI.",
+     "Order matters: everything you filter or drop before the wide operation is bytes that never cross the network.",
+     "In the plan, Exchange = shuffle. Count the Exchanges; each one is a place the job can stall."
+    ]
+   },
+   "explain": [
+    "Executors each hold a slice of your data. Operations that only need one row at a time (filter, select, a broadcast join) run locally. Operations that need all rows with the same key together — groupBy, a shuffle join, distinct, repartition — force a shuffle: every executor writes its rows into buckets by key, then every executor fetches the buckets it owns. That's network transfer, disk writes and reads, serialization, and a hard stage boundary: nothing downstream starts until the slowest fetch finishes.",
+    "That's why Spark performance work is mostly shuffle management: fewer shuffles (broadcast instead, pre-aggregate before joining), smaller shuffles (filter and select only needed columns first, combine/map-side reduce), and balanced shuffles (no hot key dumping half the data on one executor — that's skew). The Spark UI tells the story: shuffle read/write size per stage, and task duration spread within a stage."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-shuffle",
+   "inYourWork": true,
+   "mentalModel": "Sorting mail: every post office has to send every letter to the office that owns that street. The carrying is the cost, not the reading.",
+   "plain": "A shuffle is Spark moving data across the network so rows with the same key land on the same machine — it's usually the slowest, most fragile part of a job.",
+   "probes": [
+    {
+     "a": "The Spark UI, stage by stage: which stage takes the time, how much shuffle read/write it does, and whether task durations inside the stage are even or one task is an outlier. Even-but-slow means too much data moving — shrink before the shuffle or broadcast. One straggler means skew. I diagnose from the stage metrics before touching code, because 'add executors' doesn't fix a shuffle or a hot key.",
+     "q": "Your Spark job is slow. Where do you look first?"
+    },
+    {
+     "a": "Anything that needs same-key rows together: groupBy/agg, join (unless broadcast), distinct, repartition, global sort/window partitionBy. Filter, select, and map-style transforms don't. In the physical plan, Exchange nodes are the shuffles.",
+     "q": "What operations cause a shuffle?"
+    }
+   ],
+   "related": [
+    "concept-broadcast-join",
+    "concept-skew-salting",
+    "concept-partitioning-pruning"
+   ],
+   "sayIt": "A shuffle is Spark redistributing data by key across executors, and it's where jobs spend their time and fail. Most Spark tuning I do is shuffle management: broadcast small sides, filter and prune before wide operations, and watch for skew making one task carry the stage.",
+   "title": "Shuffle (and why it's the expensive step)",
+   "useWhen": [
+    "You genuinely need same-key rows together: aggregation, dedupe, shuffle joins, global sort.",
+    "Repartitioning once, deliberately, so several downstream operations share the layout instead of each shuffling again."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Salting a join where both sides are large: replicating the other side SALT times can cost more than the skew did.",
+    "Too much salt: thousands of tiny partitions, scheduling overhead, small files downstream.",
+    "Treating skew that's actually just 'too much data overall' — if all tasks are slow, it's volume/partitioning, not skew."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-salting-skew",
+     "label": "Salting for skew"
+    },
+    {
+     "id": "spark-shipment-skew",
+     "label": "Shipment job skew diagnosis"
+    },
+    {
+     "id": "spark-tt-two-phase-agg",
+     "label": "Two-phase aggregation"
+    },
+    {
+     "id": "story-databricks-shipment",
+     "label": "Story: Databricks shipment job"
+    }
+   ],
+   "example": {
+    "code": "from pyspark.sql.functions import col, floor, rand, explode, array, lit\n\nSALT = 10\n# Spread the hot side: carrier_id 'BIG' becomes BIG-0 .. BIG-9,\n# so its rows land on 10 different executors.\nshipments_salted = shipments.withColumn(\n    \"salt\", floor(rand() * SALT).cast(\"int\"))\n\n# Replicate the small side once per salt value so every\n# salted key still finds its match.\ncarriers_salted = carriers.withColumn(\n    \"salt\", explode(array([lit(i) for i in range(SALT)])))\n\nresult = shipments_salted.join(\n    carriers_salted, on=[\"carrier_id\", \"salt\"], how=\"left\"\n).drop(\"salt\")",
+    "lang": "PySpark · salting a hot join key",
+    "walkthrough": [
+     "The random salt turns one hot key into ten warm keys; the shuffle now spreads them.",
+     "The dimension is replicated SALT times — fine for a small table, a reason not to salt when both sides are big.",
+     "Same trick for aggregation: group by (key, salt), then group by key again to combine partials.",
+     "First check whether you need this at all: broadcast or AQE skew handling often removes the problem with no code complexity."
+    ]
+   },
+   "explain": [
+    "After a shuffle by key, work is balanced only if keys are balanced. Real data isn't: one carrier, one client, one null/default key can hold 40% of rows. That partition lands on one executor, which spills, GCs, and runs for an hour while 99 tasks finished in a minute. The tell in the Spark UI is task duration: median 1 minute, max 60. Adding executors does nothing — the hot partition is one task.",
+    "Fixes, in order of preference: broadcast the other side so the hot key never shuffles; let AQE split skewed partitions at runtime (skew join handling); filter or handle the hot key separately; or salt — append a random bucket number to the hot key so its rows spread across N partitions, join/aggregate per salted key, then combine. Salting works but complicates the code and multiplies the other side, so it's the tool you reach for when the simpler ones don't apply."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-skew-salting",
+   "inYourWork": true,
+   "mentalModel": "One checkout lane has the customer with 500 items. Opening more lanes doesn't help that lane — you split their cart across lanes (salting) or give them a dedicated register (handle the hot key separately).",
+   "plain": "Skew is when one key has vastly more rows than the others, so one executor does most of the work while the rest sit idle — the job runs at the speed of its hottest key.",
+   "probes": [
+    {
+     "a": "That's skew: one key holds a disproportionate share of rows, so one partition — one task — does most of the work. Adding executors won't help. First I'd confirm the hot key from the data, then try the cheap fixes: broadcast the other side if it's small, or AQE's skew-join splitting. If neither applies, salt the hot key to spread it, or process the hot key separately and union the results.",
+     "q": "One task in your Spark stage takes an hour, the rest take a minute. What's happening and what do you do?"
+    },
+    {
+     "a": "Complexity and replication: the other side of the join gets copied once per salt value, and aggregation needs a second combine step. It also has to be maintained — if the hot key changes, the salt logic should still be correct, just maybe unnecessary. That's why it's not my first move.",
+     "q": "What does salting cost you?"
+    }
+   ],
+   "related": [
+    "concept-shuffle",
+    "concept-broadcast-join",
+    "concept-aqe"
+   ],
+   "sayIt": "Skew is one key dominating, so one task carries the stage while the rest idle. I diagnose it from task-duration spread in the Spark UI, then fix in order: broadcast if I can, AQE skew handling, and salting the hot key when I need to spread it manually.",
+   "title": "Data skew and salting",
+   "useWhen": [
+    "Task durations in a stage are wildly uneven and one key dominates the data.",
+    "Aggregation on a skewed key where partial-then-combine (two-phase agg) spreads the work.",
+    "The hot key is structural (a mega-client, a default/null bucket) and won't balance out on its own."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "High-cardinality partition key (user_id, claim_id): millions of tiny files, worse than no partitioning.",
+    "Skewed partition values: one date/client holds most rows, so pruning still reads most of the table.",
+    "Filters that don't match the layout — pruning never fires and you paid the write-side cost for nothing."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    },
+    {
+     "id": "resume-glue-redshift",
+     "label": "3TB Glue → Redshift pipeline"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-partition-pruning",
+     "label": "Partition pruning drill"
+    },
+    {
+     "id": "sql-clustering-pruning",
+     "label": "Clustering and pruning"
+    },
+    {
+     "id": "spark-small-files",
+     "label": "Small files"
+    }
+   ],
+   "example": {
+    "code": "# Write: one folder per ship_date\n(shipments.write\n    .partitionBy(\"ship_date\")\n    .mode(\"overwrite\")\n    .parquet(\"s3://bucket/shipments/\"))\n# s3://bucket/shipments/ship_date=2026-01-14/...\n# s3://bucket/shipments/ship_date=2026-01-15/...\n\n# Read: filter on the partition column -> only that folder is opened\nspark.sql(\"\"\"\n  SELECT carrier_id, count(*) AS n\n  FROM shipments_table   -- the partitioned parquet dataset\n  WHERE ship_date = '2026-01-15'      -- pruning fires\n  GROUP BY carrier_id\n\"\"\")",
+    "lang": "PySpark + SQL · write partitioned, read pruned",
+    "walkthrough": [
+     "partitionBy decides the physical layout at write time; pruning is the read-side payoff.",
+     "The filter must reference the partition column plainly — no functions wrapped around it.",
+     "Verify in the plan/UI: files read / bytes scanned should drop to roughly one partition's worth.",
+     "Too many partitions is its own disease: small files, slow listing, metadata overhead (see Small files)."
+    ]
+   },
+   "explain": [
+    "In Spark/lakehouse storage, partitionBy('ship_date') writes directories like ship_date=2026-01-15/. A query with WHERE ship_date = '2026-01-15' never opens the other directories — that's partition pruning, and it's the cheapest performance win there is because the data is never read at all. The same idea exists inside file formats (row-group min/max statistics in Parquet) and in Snowflake (micro-partition pruning — see Clustering).",
+    "The art is choosing the partition key: it must be a column queries actually filter on, with cardinality in the sweet spot. Date is the classic. Partition by a high-cardinality ID and you get millions of tiny folders and small files; partition by something nobody filters on and pruning never fires. And pruning only works if the filter is on the partition column directly — wrapping it in a function (WHERE date(ts) = ...) can defeat it."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-partitioning-pruning",
+   "inYourWork": true,
+   "mentalModel": "A filing cabinet sorted by month: asking for January means opening one drawer. Sorted by customer surname when you always ask by month means opening every drawer.",
+   "plain": "Partitioning stores data in folders (or chunks) by a key like date, so a query that filters on that key reads only the folders it needs and skips the rest — that skipping is pruning.",
+   "probes": [
+    {
+     "a": "Start from the queries: the column almost every query filters on, with moderate cardinality — date is the usual answer. Then check partition sizes: each partition should be big enough to be a reasonable number of decent-sized files, not thousands of tiny ones. If the natural filter column is too high-cardinality, I partition by date and rely on clustering/Z-ordering or file statistics for the rest.",
+     "q": "How do you choose a partition key?"
+    },
+    {
+     "a": "Usually the predicate isn't sargable — a function or cast wrapped around the partition column, or a type mismatch — so the engine can't prove which partitions to skip. Or the table wasn't actually written partitioned the way I think. I'd check the plan for the partition filter and the files-read count.",
+     "q": "Your query filters on the partition column but still scans everything. Why?"
+    }
+   ],
+   "related": [
+    "concept-clustering-micropartitions",
+    "concept-small-files-table-formats",
+    "concept-shuffle"
+   ],
+   "sayIt": "Partitioning lays data out by a key — usually date — so filtered queries prune: they only read the partitions they need. The key has to match how people actually query, with sane cardinality, or you trade scans for a small-files problem.",
+   "title": "Partitioning and partition pruning",
+   "useWhen": [
+    "Queries almost always filter on the same column — usually date — and the table is large.",
+    "Incremental loads: new data lands as new partitions, old partitions stay untouched (and backfills rewrite one partition, not the table).",
+    "Retention: dropping old partitions is a metadata operation instead of a giant DELETE."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "You need a deterministic plan for reproducibility/debugging — AQE makes plans data-dependent.",
+    "Skew is extreme and in an aggregation, not a join — skew-join splitting doesn't apply; you still salt or two-phase.",
+    "Treating AQE as a substitute for layout: it optimizes execution, not storage."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-aqe",
+     "label": "Adaptive query execution drill"
+    },
+    {
+     "id": "spark-shuffle-partitions",
+     "label": "Shuffle partitions"
+    },
+    {
+     "id": "spark-salting-skew",
+     "label": "Salting for skew"
+    }
+   ],
+   "example": {
+    "code": "# On by default in Spark 3.x / Databricks; shown for the interview:\nspark.conf.set(\"spark.sql.adaptive.enabled\", \"true\")\n\n# 1. Coalesce: merge tiny shuffle partitions after seeing real sizes\nspark.conf.set(\"spark.sql.adaptive.coalescePartitions.enabled\", \"true\")\n\n# 2. Skew join: split partitions that are much larger than the median\nspark.conf.set(\"spark.sql.adaptive.skewJoin.enabled\", \"true\")\n\n# 3. Join strategy switch: sort-merge -> broadcast when a side\n#    turns out small at runtime (no config needed beyond AQE on)",
+    "lang": "Spark config · AQE's three moves",
+    "walkthrough": [
+     "AQE acts at stage boundaries, where shuffle output sizes are known facts, not estimates.",
+     "Coalescing fixes the classic '200 partitions, most of them empty' waste.",
+     "Skew splitting handles many hot-key joins without manual salting.",
+     "What AQE can't do: fix a bad partition layout on disk, prune files you didn't partition, or save a join that's big on both sides."
+    ]
+   },
+   "explain": [
+    "Spark plans a query before running it, based on table statistics that are often missing or stale — so it guesses join strategies and partition counts. AQE re-plans between stages using actual shuffle output sizes. Its three big moves: coalesce shuffle partitions (200 tiny partitions become a sensible number), switch a sort-merge join to a broadcast join when one side turns out small after filtering, and split skewed partitions in a join so one hot key doesn't strand a task.",
+    "AQE is on by default in modern Spark (3.x+) and Databricks. It doesn't replace good layout — partitioning, pruning, and not shuffling garbage still matter — but it removes a whole class of 'the plan was wrong because the stats were wrong' failures, and it means some hand-tuning (exact shuffle partition counts, forced broadcast hints) matters less than it used to."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-aqe",
+   "inYourWork": true,
+   "mentalModel": "Planning a road trip with live traffic instead of last year's map: the route re-plans at each leg based on what's actually there.",
+   "plain": "AQE lets Spark change its plan mid-job using real data sizes it measures at runtime, instead of trusting the guesses it made before the job started.",
+   "probes": [
+    {
+     "a": "It re-plans between stages using measured shuffle sizes instead of pre-job statistics. Three things: coalesces tiny shuffle partitions, converts a sort-merge join to broadcast when one side proves small at runtime, and splits skewed join partitions. It's why some manual tuning matters less now — but it doesn't fix storage layout or pruning, so partitioning still earns its keep.",
+     "q": "What does AQE actually do?"
+    },
+    {
+     "a": "Less often. If the size is only known after a filter, AQE will switch strategies itself. I still hint when I know something Spark can't — a table I know is tiny but stats say otherwise — and I verify in the plan either way.",
+     "q": "With AQE on, do you still bother with broadcast hints?"
+    }
+   ],
+   "related": [
+    "concept-broadcast-join",
+    "concept-skew-salting",
+    "concept-shuffle"
+   ],
+   "sayIt": "AQE re-plans Spark jobs mid-flight from real shuffle sizes: coalescing partitions, switching to broadcast joins, splitting skewed partitions. It's on by default and removes a class of bad-plan failures, but it doesn't replace good partitioning and pruning.",
+   "title": "Adaptive Query Execution (AQE)",
+   "useWhen": [
+    "Almost always — leave it on; it's the default for a reason.",
+    "Data sizes vary run to run (daily loads, filtered joins) so static plans keep being wrong.",
+    "You'd otherwise hand-tune shuffle partitions per job — AQE coalescing does it from evidence."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Caching everything 'just in case': memory pressure, spills, and slower jobs than recomputing.",
+    "collect() on big data: pulls everything to the driver and OOMs it — laziness ends at the driver.",
+    "Assuming written order = execution order when debugging; check the optimized plan instead."
+   ],
+   "bullets": [
+    {
+     "id": "resume-databricks-shipment",
+     "label": "Databricks shipment job: >2h → ~40 min"
+    },
+    {
+     "id": "resume-alteryx-spark",
+     "label": "Alteryx → Spark migration"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-lazy-evaluation",
+     "label": "Lazy evaluation drill"
+    },
+    {
+     "id": "spark-rdd-df-catalyst",
+     "label": "RDD vs DataFrame / Catalyst"
+    },
+    {
+     "id": "spark-caching",
+     "label": "Caching"
+    }
+   ],
+   "example": {
+    "code": "# Nothing runs yet — this just builds a plan.\nfiltered = shipments.filter(\"ship_date >= '2026-01-01'\")\nby_carrier = filtered.groupBy(\"carrier_id\").count()\n\n# Catalyst optimizes the whole plan (predicate pushdown,\n# column pruning), THEN this action executes it.\nby_carrier.write.mode(\"overwrite\").parquet(\"s3://bucket/by_carrier/\")\n\n# Reused twice? Cache it, or Spark recomputes from lineage twice.\nbase = shipments.filter(\"status = 'delivered'\").cache()\nprint(base.count())                          # computes + caches\nbase.groupBy(\"carrier_id\").count().show()    # reuses the cache",
+    "lang": "PySpark · lazy plan, one action",
+    "walkthrough": [
+     "filter/groupBy return plans, not data — no job runs until an action.",
+     "Catalyst sees the whole plan, so it can push the date filter into the file scan and drop columns nobody uses.",
+     "explain() shows the physical plan Catalyst chose — that's where you check for Exchange/BroadcastHashJoin.",
+     "cache() is a promise to reuse; unpersist when done so memory returns to shuffles."
+    ]
+   },
+   "explain": [
+    "Transformations (filter, join, groupBy) are lazy: they extend a logical plan. Actions (count, collect, write) trigger execution. In between, the Catalyst optimizer rewrites the plan — pushing filters down to the scan, pruning unused columns, reordering joins — which is why the order you write operations in matters less than the shape of the whole query. DataFrame/SQL gets this optimizer; raw RDD code mostly doesn't, which is a big reason to prefer DataFrames.",
+    "Caching fits here too: because execution is lazy and lineage-based, reusing a DataFrame twice recomputes it twice unless you cache/persist it. Cache when a result is reused across actions and is expensive to recompute; don't cache everything — cached data eats executor memory that shuffles need, and caching something used once is pure overhead."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-lazy-catalyst",
+   "inYourWork": true,
+   "mentalModel": "Ordering a whole meal before the kitchen starts, so the chef can sequence everything — versus shouting one ingredient at a time and making them run back and forth.",
+   "plain": "Spark doesn't run your transformations when you write them — it builds a plan, optimizes the whole thing, and only executes when you ask for a result.",
+   "probes": [
+    {
+     "a": "Transformations build a plan; actions execute it. That lets Catalyst optimize the whole query — predicate pushdown, column pruning, join reordering — instead of running each step as written. It also means errors and costs surface at the action, and reusing a DataFrame recomputes it unless cached. Practically: write DataFrame/SQL, read explain() plans, cache only what's reused.",
+     "q": "Why is Spark lazy, and why does it matter?"
+    },
+    {
+     "a": "When an expensive intermediate is used by more than one action. If it's used once, caching is overhead; if it's huge, it may evict itself or starve shuffles. I cache deliberately and unpersist when done.",
+     "q": "When do you cache?"
+    }
+   ],
+   "related": [
+    "concept-shuffle",
+    "concept-aqe"
+   ],
+   "sayIt": "Spark transformations are lazy — they build a plan that Catalyst optimizes as a whole, and only actions execute. That's why DataFrame/SQL beats RDD code, why explain() matters, and why caching is only worth it for intermediates you actually reuse.",
+   "title": "Lazy evaluation, Catalyst, and caching",
+   "useWhen": [
+    "DataFrame/SQL over RDDs, so Catalyst can optimize — the default choice for pipeline code.",
+    "Cache an expensive intermediate that feeds multiple actions or iterative steps.",
+    "explain() before running something expensive: read the plan, count the shuffles."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Compaction never runs: small files accumulate and every query pays for it.",
+    "Over-partitioning + table format: the format doesn't save you from a bad layout.",
+    "Keeping every snapshot forever: storage cost and metadata bloat."
+   ],
+   "bullets": [
+    {
+     "id": "resume-medallion",
+     "label": "Medallion-style layers"
+    },
+    {
+     "id": "resume-databricks-ge",
+     "label": "Databricks + Great Expectations"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-small-files",
+     "label": "Small files drill"
+    },
+    {
+     "id": "spark-table-formats",
+     "label": "Table formats"
+    },
+    {
+     "id": "spark-file-formats",
+     "label": "File formats"
+    }
+   ],
+   "example": {
+    "code": "-- Compact many small files into fewer large ones,\n-- and cluster rows so pruning works better:\nOPTIMIZE shipments ZORDER BY (carrier_id);\n\n-- The transaction log makes this MERGE atomic:\n-- readers see before OR after, never half-applied.\nMERGE INTO shipments AS t\nUSING shipments_updates AS s\n  ON t.shipment_id = s.shipment_id\nWHEN MATCHED THEN UPDATE SET *\nWHEN NOT MATCHED THEN INSERT *;",
+    "lang": "SQL · Delta Lake compaction + merge",
+    "walkthrough": [
+     "OPTIMIZE rewrites small files into big ones; ZORDER co-locates similar carrier_id values for skipping.",
+     "MERGE is the CDC upsert pattern — possible because the log tracks which files are current.",
+     "Time travel (VERSION AS OF) reads an older snapshot from the same log — debugging and rollback.",
+     "Vacuum/expire old snapshots eventually, or storage grows forever."
+    ]
+   },
+   "explain": [
+    "Every file a query opens costs listing, metadata, and task-scheduling overhead. Streaming micro-batches and over-partitioning produce millions of kilobyte files, and reads crawl even though total bytes are small. The fix is compaction: periodically rewrite many small files into fewer large ones (OPTIMIZE in Delta, rewrite_data_files in Iceberg), aiming for files in the tens-to-hundreds of MB.",
+    "Plain Parquet folders have no transactions: a failed write leaves partial data visible, concurrent writers corrupt each other, and there's no schema enforcement or history. Delta/Iceberg add a log/manifest layer that makes writes atomic, gives snapshot isolation and time travel, supports MERGE/upserts and schema evolution, and tracks file statistics for pruning. That's the difference between 'files in a bucket' and a table you can run CDC into."
+   ],
+   "group": "Spark & distributed compute",
+   "id": "concept-small-files-table-formats",
+   "inYourWork": true,
+   "mentalModel": "A library of loose pages vs bound books with a catalog: same words, but only one can be checked out, updated, and trusted.",
+   "plain": "Thousands of tiny files make every read pay per-file overhead; table formats like Delta and Iceberg add a transaction log on top of files so a lake behaves like a table — ACID writes, time travel, and file compaction.",
+   "probes": [
+    {
+     "a": "Per-file overhead — listing, opening, scheduling a task per file — dominates when files are tiny, so reads crawl despite small total bytes. I prevent them where I can (sane partitioning, coalesce before write) and compact on a schedule with OPTIMIZE/rewrite, targeting tens to hundreds of MB per file.",
+     "q": "Why are small files a problem, and what do you do about them?"
+    },
+    {
+     "a": "A transaction log over the files: atomic writes, snapshot isolation for concurrent readers/writers, MERGE for upserts, schema enforcement/evolution, time travel, and file-level statistics for pruning. Plain folders give you none of that — a failed write is just corrupt partial data.",
+     "q": "What does Delta/Iceberg give you over plain Parquet?"
+    }
+   ],
+   "related": [
+    "concept-partitioning-pruning",
+    "concept-medallion",
+    "concept-cdc-merge"
+   ],
+   "sayIt": "Small files tax every read with per-file overhead, so compaction is routine maintenance. Delta/Iceberg put a transaction log over lake files, which is what makes atomic merges, time travel, and schema enforcement possible — a table, not a folder.",
+   "title": "Small files and table formats (Delta / Iceberg)",
+   "useWhen": [
+    "Lakehouse tables that get updated/merged (CDC), read concurrently, or need rollback.",
+    "Streaming ingestion landing micro-batches: compact on a schedule.",
+    "Schema changes over time that plain folders can't enforce."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Truly exploratory/one-off analysis of a new feed — querying VARIANT directly is fine until it becomes a pipeline.",
+    "Schema changes constantly and staging isn't guarded by tests: fields silently extract as NULL.",
+    "Extracting everything 'just in case' into hundreds of columns nobody uses; extract what's consumed, keep raw for the rest."
+   ],
+   "bullets": [
+    {
+     "id": "resume-claims-perf",
+     "label": "Claims transformation 60 → 15 min"
+    },
+    {
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
+    }
+   ],
+   "drills": [
+    {
+     "id": "sql-variant-extract",
+     "label": "Extract VARIANT once in staging"
+    },
+    {
+     "id": "sql-variant-slow",
+     "label": "Why the VARIANT query is slow"
+    },
+    {
+     "id": "sql-flatten-array",
+     "label": "Flatten arrays"
+    },
+    {
+     "id": "story-snowflake-variant",
+     "label": "Story: Snowflake VARIANT claims"
+    }
+   ],
+   "example": {
+    "code": "-- BEFORE: every query re-parses the blob, per row, per run\nSELECT payload:encounter:provider:id::string AS provider_id,\n       count(*)\nFROM raw_claims\nWHERE payload:encounter:date::date >= '2026-01-01'\nGROUP BY 1;\n\n-- AFTER: parse once in staging into typed columns\n-- models/staging/stg_claims.sql\nSELECT\n    payload:claim_id::string               AS claim_id,\n    payload:encounter:date::date           AS encounter_date,\n    payload:encounter:provider:id::string  AS provider_id,\n    payload:encounter:patient:id::string   AS patient_id,\n    payload:status::string                 AS status\nFROM raw_claims;\n-- Downstream reads stg_claims columns. No path expressions,\n-- real types, and pruning can work on encounter_date.",
+    "lang": "Snowflake SQL · dbt staging extract-once",
+    "walkthrough": [
+     "Path syntax walks the JSON: payload:encounter:provider:id, then ::string casts to a real type.",
+     "Staging is the one place that knows the JSON shape; a source rename breaks one model + its tests, not fifty queries.",
+     "Typed date/number columns get statistics and pruning; paths inside a blob don't.",
+     "Arrays (services[]) flatten once into their own staging model at service grain — see Grain."
+    ]
+   },
+   "explain": [
+    "Landing raw JSON in a VARIANT column is flexible: no schema needed up front, nothing lost. The trap is querying it directly. Every downstream query re-navigates paths like payload:encounter:provider:id::string for every row, every run — parse cost scales with rows × queries, types are re-decided (or forgotten) in every query, and there's no column statistics for pruning on a path inside a blob. As volume grew in your claims pipeline from about 80 to 250 GB a day, that re-parsing is what took the key query to roughly sixty minutes.",
+    "The fix is extract-once: a staging model (dbt, in your case) navigates the paths one time, casts to real types, names columns plainly, and everything downstream reads typed columns. The same query came down to about fifteen minutes at the higher volume, and every consumer got faster at once. Guard the boundary with tests, because a missing/renamed JSON field extracts as NULL instead of erroring — not_null tests on keys turn a silent zero-out into a loud failure."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-variant-extract-once",
+   "inYourWork": true,
+   "mentalModel": "Unpacking a suitcase once and putting clothes in drawers, versus digging through the suitcase every morning for every item.",
+   "plain": "VARIANT is Snowflake's column type for semi-structured JSON. It's a great landing format and a bad query format — parse it once into typed columns at ingestion, not in every query.",
+   "probes": [
+    {
+     "a": "It works, and it's fine for exploration. In a pipeline, every query re-parses the same paths for every row, types get re-decided per query, and there's no pruning on a path inside a blob. I saw that take a key query to about sixty minutes as volume went from 80 to 250 GB a day. Extracting once into typed staging columns brought it to about fifteen minutes and sped up every consumer at once. VARIANT is a landing format, not a query format.",
+     "q": "Why not just query the VARIANT column directly? Snowflake supports it."
+    },
+    {
+     "a": "A renamed or missing JSON field extracts as NULL — no error. So the staging model carries not_null tests on keys and accepted-value checks; a source rename fails the build loudly instead of zeroing a column downstream.",
+     "q": "What breaks silently with VARIANT extraction?"
+    }
+   ],
+   "related": [
+    "concept-clustering-micropartitions",
+    "concept-grain-fanout",
+    "concept-decimal-vs-float"
+   ],
+   "sayIt": "VARIANT is for landing JSON, not querying it. I extract once at the boundary into typed staging columns, guarded by tests, so downstream reads columns instead of re-parsing a blob per query. That's the change that took our claims query from about sixty to fifteen minutes while volume tripled.",
+   "title": "VARIANT and extract-once (parse at the boundary)",
+   "useWhen": [
+    "JSON/semi-structured data lands in Snowflake and more than one query touches it.",
+    "You need types enforced once (money as NUMBER(10,2), dates as DATE) instead of per-query casts.",
+    "Volume is growing: parse-per-query cost grows with rows × consumers; extract-once grows with rows only."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Small tables: clustering cost with no pruning benefit.",
+    "Clustering on high-cardinality or rarely-filtered columns: maintenance credits burned for nothing.",
+    "Expecting clustering to fix a query that's slow for other reasons (huge join, re-parsing VARIANT). Diagnose from the profile first."
+   ],
+   "bullets": [
+    {
+     "id": "resume-claims-perf",
+     "label": "Claims transformation 60 → 15 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "sql-clustering-pruning",
+     "label": "Clustering and pruning drill"
+    },
+    {
+     "id": "sql-variant-slow",
+     "label": "Why the VARIANT query is slow"
+    },
+    {
+     "id": "sql-explain-plan",
+     "label": "Reading explain plans"
+    }
+   ],
+   "example": {
+    "code": "-- Queries filter on encounter_date and provider_id,\n-- but data lands in claim-arrival order -> ranges overlap,\n-- pruning skips almost nothing.\nALTER TABLE stg_claims\n  CLUSTER BY (encounter_date, provider_id);\n\n-- Measure, don't guess: depth + overlap before/after\nSELECT SYSTEM$CLUSTERING_INFORMATION(\n  'stg_claims', '(encounter_date, provider_id)');\n\n-- And in the query profile: partitions scanned vs total.",
+    "lang": "Snowflake SQL · clustering on the real filter column",
+    "walkthrough": [
+     "Cluster on columns queries actually filter/join on — encounter_date first, it's the selective one.",
+     "Automatic clustering maintains it in the background and bills credits; it's a cost/benefit call per table.",
+     "Clustering a small table is pointless — it fits in a few micro-partitions anyway.",
+     "This only works on real typed columns — another reason to extract VARIANT once (paths in a blob have no useful ranges)."
+    ]
+   },
+   "explain": [
+    "You don't partition Snowflake tables by hand. Data lands in micro-partitions (roughly 50–500 MB uncompressed each), and Snowflake records min/max per column per partition. A WHERE encounter_date = '2026-01-15' checks that metadata and only scans partitions whose date range includes the 15th. If dates are naturally ordered by load time, pruning is excellent for free.",
+    "Pruning fails when the filter column's values are scattered across every partition — each partition's min/max spans everything, so nothing can be skipped. A clustering key (CLUSTER BY) tells Snowflake to co-locate rows by that column, tightening the ranges. It costs credits to maintain (automatic clustering) and only pays when queries filter on that column and the table is big. Check before/after with SYSTEM$CLUSTERING_INFORMATION and partitions scanned in the query profile — measure, don't guess."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-clustering-micropartitions",
+   "inYourWork": true,
+   "mentalModel": "Books shelved roughly by year: finding 2026 books means checking a few shelves. Shelved randomly, every shelf might contain a 2026 book, so you check them all. Clustering is re-shelving by year.",
+   "plain": "Snowflake stores tables in micro-partitions with min/max metadata per column; queries skip partitions that can't match the filter (pruning), and clustering keys keep related values physically together so pruning actually works.",
+   "probes": [
+    {
+     "a": "Micro-partitions with per-column min/max metadata. The engine prunes partitions whose ranges can't match the filter and only scans the rest. It works when values are naturally ordered; when they're scattered, a clustering key co-locates them so ranges tighten and pruning fires. I verify with partitions scanned in the query profile rather than assuming.",
+     "q": "How does Snowflake make filtered queries fast without indexes?"
+    },
+    {
+     "a": "On a large table where queries consistently filter on a column and the profile shows poor pruning. I'd weigh automatic-clustering credit cost against query savings, and skip it for small tables or rarely-filtered columns. It's a measured trade, not a default.",
+     "q": "When would you add a clustering key?"
+    }
+   ],
+   "related": [
+    "concept-variant-extract-once",
+    "concept-partitioning-pruning"
+   ],
+   "sayIt": "Snowflake prunes micro-partitions using min/max metadata, and clustering keys keep filter-column values together so pruning can skip most of the table. I add clustering only on big tables with a proven filter pattern, and I check partitions scanned before and after.",
+   "title": "Micro-partitions, pruning, and clustering (Snowflake)",
+   "useWhen": [
+    "Large table, queries filter on a column whose values are physically scattered.",
+    "Query profile shows most partitions scanned despite a selective filter.",
+    "The filter column is stable and known (date, tenant, provider) — not every column someone might use."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Join keys that look unique but aren't (a dimension with SCD history rows — join without the effective-date filter fans out).",
+    "Distinct as a band-aid: SELECT DISTINCT hides fan-out, costs performance, and still leaves wrong sums.",
+    "Assuming the source guarantees uniqueness instead of testing it — guarantees expire."
+   ],
+   "bullets": [
+    {
+     "id": "resume-delivery-grain",
+     "label": "Delivery model grain"
+    },
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    }
+   ],
+   "drills": [
+    {
+     "id": "sql-fanout",
+     "label": "Join fan-out drill"
+    },
+    {
+     "id": "model-fact-grain",
+     "label": "Fact table grain"
+    },
+    {
+     "id": "sql-amount-mismatch",
+     "label": "DECIMAL vs FLOAT amount mismatch"
+    }
+   ],
+   "example": {
+    "code": "-- claims: 1 row per claim. services: 1 row per service line.\n-- FAN-OUT: claim_amount repeats per service -> sum inflates.\nSELECT sum(c.claim_amount)          -- WRONG: counted per service\nFROM claims c\nJOIN services s ON s.claim_id = c.claim_id;\n\n-- FIX 1: aggregate the many side to claim grain first\nSELECT sum(c.claim_amount), sum(s.service_total)\nFROM claims c\nJOIN (SELECT claim_id, sum(amount) AS service_total\n      FROM services GROUP BY claim_id) s\n  ON s.claim_id = c.claim_id;\n\n-- FIX 2 (guard): prove the 'one' side is unique\n-- SELECT claim_id, count(*) FROM claims\n-- GROUP BY 1 HAVING count(*) > 1;   -- must return 0 rows",
+    "lang": "SQL · fan-out and the fix",
+    "walkthrough": [
+     "Name each table's grain out loud before joining: 'claims is per claim, services is per service line.'",
+     "Many-to-one is safe; one-to-many duplicates the one side; many-to-many explodes.",
+     "Pre-aggregating the many side to the target grain makes the join many-to-one again.",
+     "Row-count and sum reconciliation before/after the join catches what code review misses."
+    ]
+   },
+   "explain": [
+    "Every table has a grain: one row per claim, per claim-service, per client × audience × identifier × delivery date (your delivery model). Joins are safe when the joined side matches at most once per row (many-to-one). Join to a side with multiple matches — claims to services, deliveries to identifiers — and each original row duplicates per match. Sums double-count, counts inflate, and nothing errors. It's the most common silent correctness bug in analytics SQL.",
+    "Defense is discipline: state the grain before writing the join, check uniqueness of the join key on the 'one' side (a dbt unique test, or count vs count distinct), pre-aggregate the many side to the grain you need before joining, and reconcile row counts and sums before/after the join. If a total changed after adding a join that 'only adds a column', fan-out is suspect number one."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-grain-fanout",
+   "inYourWork": true,
+   "mentalModel": "Photocopying: join a claim to its 3 services and the claim amount now exists 3 times. Sum it and you've tripled revenue without touching the amount.",
+   "plain": "Grain is what one row means. Fan-out is what happens when a join multiplies rows because the other side has more than one match — and every total downstream quietly inflates.",
+   "probes": [
+    {
+     "a": "Fan-out: the joined side has multiple rows per key — history rows, or a finer grain than I assumed — so each fact row duplicated and the sum inflated. I check uniqueness of the join key on that side, then either filter it to one row per key (current record, effective dates) or pre-aggregate it to the fact's grain. And I add a uniqueness test so it can't regress silently.",
+     "q": "A total doubled after you added a join that only adds a descriptive column. What happened?"
+    },
+    {
+     "a": "Grain is what one row represents — per claim, per service line, per client × audience × identifier × date. Almost every silent analytics bug is a grain mismatch: joining across grains duplicates rows, aggregating at the wrong grain double-counts. Declaring and testing the grain is the cheapest correctness tool there is.",
+     "q": "What is grain and why do you keep mentioning it?"
+    }
+   ],
+   "related": [
+    "concept-decimal-vs-float",
+    "concept-data-quality-gates",
+    "concept-star-obt-vault"
+   ],
+   "sayIt": "Grain is what one row means, and fan-out is a join silently multiplying rows when the other side matches more than once. I state both grains before joining, test key uniqueness, pre-aggregate the many side, and reconcile counts and sums after.",
+   "title": "Grain and join fan-out",
+   "useWhen": [
+    "Any join: state both grains first, every time. It takes five seconds and prevents the classic silent bug.",
+    "Modeling: declare the fact grain, enforce it with unique-combination tests (your delivery model).",
+    "Debugging inflated totals: check for fan-out before questioning the source data."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "No reliable key or change timestamp/sequence: dedupe and ordering become guesswork.",
+    "Deletes not captured at the source (no log access): target drifts from source until a full reconciliation.",
+    "Schema changes mid-stream: new columns need handling in landing and merge, or changes fail/land as nulls."
+   ],
+   "bullets": [
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    },
+    {
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
+    }
+   ],
+   "drills": [
+    {
+     "id": "sql-cdc-merge",
+     "label": "CDC merge pattern drill"
+    },
+    {
+     "id": "sql-merge-upsert",
+     "label": "MERGE / upsert"
+    },
+    {
+     "id": "design-cdc-pipeline",
+     "label": "CDC pipeline design"
+    },
+    {
+     "id": "sql-dedup-qualify",
+     "label": "Dedupe with QUALIFY"
+    }
+   ],
+   "example": {
+    "code": "-- 1. Land changes raw. 2. Dedupe: latest change per key wins.\nCREATE OR REPLACE TEMP TABLE latest_changes AS\nSELECT * FROM raw_changes\nQUALIFY row_number() OVER (\n  PARTITION BY claim_id ORDER BY changed_at DESC) = 1;\n\n-- 3. Merge: update / insert / flag-delete by key\nMERGE INTO claims AS t\nUSING latest_changes AS s\n  ON t.claim_id = s.claim_id\nWHEN MATCHED AND s.op = 'D' THEN\n  UPDATE SET t.is_deleted = TRUE, t.updated_at = s.changed_at\nWHEN MATCHED AND s.changed_at > t.updated_at THEN\n  UPDATE SET t.status = s.status, t.amount = s.amount,\n             t.updated_at = s.changed_at\nWHEN NOT MATCHED AND s.op <> 'D' THEN\n  INSERT (claim_id, status, amount, is_deleted, updated_at)\n  VALUES (s.claim_id, s.status, s.amount, FALSE, s.changed_at);",
+    "lang": "Snowflake SQL · land → dedupe → merge, flag deletes",
+    "walkthrough": [
+     "QUALIFY + row_number keeps exactly one change per key — the newest — before merging.",
+     "The changed_at guard makes replay/out-of-order delivery safe: stale changes can't overwrite fresher rows.",
+     "Deletes are flagged, not physically removed, so downstream can decide and history survives.",
+     "Re-running the same batch produces the same table: the merge is idempotent."
+    ]
+   },
+   "explain": [
+    "Full reloads are simple but wasteful and slow at scale. CDC streams row-level changes from the source (via logs, timestamps, or a tool like Fivetran): each change carries a key, an operation, and a timestamp/sequence. The landing pattern is: land changes raw, dedupe by key keeping the latest change, then MERGE into the target — matched keys update (or flag as deleted), unmatched keys insert. Deletes are the part people forget: a hard delete in the source must become a delete or an is_deleted flag in the target, or your warehouse resurrects dead rows.",
+    "Ordering and idempotency make or break CDC. Changes can arrive out of order or be replayed, so the merge must be safe to re-run: dedupe to latest-per-key first, compare timestamps so an old change can't overwrite a newer row, and make the whole batch replayable with the same result. That's also what makes backfills and retries safe."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-cdc-merge",
+   "inYourWork": true,
+   "mentalModel": "Updating a phone book from change slips instead of reprinting it nightly — but only if you apply the slips in order, throw away duplicates, and actually cross out the deleted numbers.",
+   "plain": "Change data capture means ingesting only what changed — inserts, updates, deletes — and MERGE is the SQL pattern that applies those changes to the target table by key.",
+   "probes": [
+    {
+     "a": "Land the changes raw, dedupe by key keeping the latest change, then MERGE into the target: matched keys update, unmatched insert, deletes get flagged rather than dropped. A timestamp guard means an out-of-order or replayed change can't overwrite a newer row, and the whole batch is idempotent so retries and backfills are safe. Periodically reconcile counts against the source, because CDC drift is silent.",
+     "q": "Walk me through your CDC pattern."
+    },
+    {
+     "a": "Deletes that never arrive, changes arriving out of order, duplicate delivery, and schema changes. The defenses are the dedupe-to-latest step, timestamp guards, delete flagging, and a scheduled reconciliation against source counts — CDC without reconciliation eventually lies to you.",
+     "q": "What goes wrong with CDC in practice?"
+    }
+   ],
+   "related": [
+    "concept-idempotency",
+    "concept-watermarks-late-data",
+    "concept-dynamic-tables-incremental"
+   ],
+   "sayIt": "CDC applies only what changed: land changes, dedupe to the latest per key, MERGE by key with deletes flagged, guarded by timestamps so replays are safe. The pattern is boring on purpose — idempotent and reconcilable.",
+   "title": "CDC and the MERGE pattern",
+   "useWhen": [
+    "Source tables change incrementally and full reloads are too big/slow (Fivetran-style syncs).",
+    "You need current state plus delete handling, not just appends.",
+    "Late/out-of-order changes are possible and must not corrupt the target."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "JSON numbers landing as FLOAT by default and nobody casting them in staging.",
+    "Averaging/dividing DECIMAL without thinking about resulting scale and rounding mode.",
+    "Fixing mismatches with ROUND() sprinkled downstream instead of fixing the type at the source."
+   ],
+   "bullets": [
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    },
+    {
+     "id": "resume-claims-perf",
+     "label": "Claims transformation 60 → 15 min"
+    }
+   ],
+   "drills": [
+    {
+     "id": "sql-amount-mismatch",
+     "label": "DECIMAL vs FLOAT amount mismatch drill"
+    },
+    {
+     "id": "py-decimal-rounding",
+     "label": "Decimal rounding in Python"
+    },
+    {
+     "id": "story-amount-mismatch",
+     "label": "Story: the amount mismatch"
+    }
+   ],
+   "example": {
+    "code": "-- The bug: same amount, two types, equality fails\nSELECT\n  CAST(150.00 AS FLOAT)          AS float_amount,\n  CAST(150.00 AS NUMBER(10,2))   AS decimal_amount,\n  CAST(150.00 AS FLOAT) = CAST(150.00 AS NUMBER(10,2))\n                                 AS equal_check;  -- can be FALSE\n\n-- Reconciliation that finds it: join on id, compare amounts\nSELECT a.transaction_id, a.amount AS amount_a, b.amount AS amount_b\nFROM model_a a\nJOIN model_b b ON b.transaction_id = a.transaction_id\nWHERE a.amount <> b.amount;      -- rows here = investigate types first\n\n-- The fix: decide the type once, in staging\n-- payload:amount::number(10,2) AS amount",
+    "lang": "Snowflake SQL · the mismatch and the fix",
+    "walkthrough": [
+     "Join on transaction ID and CASE/compare the amount columns — that's how the mismatch was isolated.",
+     "Check types before logic: DECIMAL(10,2) vs FLOAT explains 'off by a hair' mismatches.",
+     "Cast at the boundary (staging) so every downstream model inherits the exact type.",
+     "Add a reconciliation gate so a future type regression fails the delivery, not the client report."
+    ]
+   },
+   "explain": [
+    "0.1 has no exact binary representation, so FLOAT arithmetic produces values like 150.00000000001 or 149.99999999. One row looks fine; summed over millions of rows or compared for equality across two models, the drift becomes a visible mismatch — exactly your amount-mismatch story, where two models disagreed and the root cause was DECIMAL(10,2) on one side versus FLOAT on the other. Equality checks fail, reconciliation breaks, and finance notices.",
+    "DECIMAL(p,s) — NUMBER(10,2) in Snowflake — stores exact decimal digits: 10 total, 2 after the point. Arithmetic is exact (with defined rounding when scale changes). The rule: cast money to DECIMAL at ingestion/staging, once, and never let FLOAT touch it downstream. When comparing amounts across systems, compare with a tolerance only as a diagnostic — the fix is types, not tolerance."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-decimal-vs-float",
+   "inYourWork": true,
+   "mentalModel": "Measuring with a ruler marked in thirds when the price is in cents: every measurement is almost right, and the errors add up in the total.",
+   "plain": "FLOAT stores approximate binary fractions, so money math in FLOAT accumulates tiny errors; DECIMAL stores exact base-10 values. Money is DECIMAL, decided once at the boundary.",
+   "probes": [
+    {
+     "a": "Types first. I join the models on transaction ID and compare amount columns to isolate the mismatches, then check how each side stores the amount. In my case it was DECIMAL(10,2) versus FLOAT — binary floating point can't represent most decimal fractions exactly, so sums drift. The fix was casting to DECIMAL once in staging and adding a reconciliation gate so it fails loudly next time.",
+     "q": "Two models disagree on amounts by tiny amounts. Where do you look?"
+    },
+    {
+     "a": "Rounding hides the symptom per row but sums of rounded floats still drift, and equality checks stay fragile. Exact decimal storage removes the error class entirely. Rounding has its place at presentation, not as the storage strategy for money.",
+     "q": "Why not just round everything to 2 decimals?"
+    }
+   ],
+   "related": [
+    "concept-grain-fanout",
+    "concept-data-quality-gates",
+    "concept-variant-extract-once"
+   ],
+   "sayIt": "FLOAT is approximate binary; DECIMAL is exact base-10. Money in FLOAT drifts and breaks reconciliation — I hit exactly that with DECIMAL(10,2) versus FLOAT across two models. Cast money to DECIMAL once at the boundary and gate deliveries on reconciliation.",
+   "title": "DECIMAL vs FLOAT (money types)",
+   "useWhen": [
+    "Money, rates that must reconcile, anything compared for equality across systems: DECIMAL.",
+    "Scientific/measurement data where tiny relative error is fine and range matters: FLOAT is acceptable.",
+    "Reconciliation queries: exact comparison on DECIMAL; tolerance only to diagnose."
+   ]
+  },
+  {
+   "id": "concept-dynamic-tables-incremental",
+   "title": "Incremental models and dynamic tables",
+   "group": "Snowflake & SQL",
+   "plain": "Instead of rebuilding a whole table every run, incremental processing only touches new/changed rows; Snowflake dynamic tables automate that refresh to a target freshness lag.",
+   "explain": [
+    "A full-refresh dbt model rebuilds everything each run — simple and correct, but cost grows with table size. An incremental model processes only rows newer than a watermark (with a lookback window for late data) and merges them in. The trade: you own the merge logic, late-arriving updates, and delete handling, and a bug compounds silently because old rows are never recomputed. Periodic full refresh / reconciliation is the safety net.",
+    "Dynamic tables move that machinery into Snowflake: you declare the query and a target lag ('keep this within 1 hour of source'), and Snowflake refreshes incrementally where it can, full-refreshing when the query shape forces it. In your stack, Fivetran lands data, dbt models transform it (some full refresh), and dynamic tables serve fresher marts. The interview point is choosing per model: full refresh where it's cheap and correctness-critical, incremental/dynamic where volume or freshness demands it — and knowing incremental's failure modes either way."
+   ],
+   "mentalModel": "Repainting the whole house nightly versus touching up only the scuffs — cheaper, until you miss a scuff and it stays missed. Dynamic tables hire the painter and just specify 'keep it fresh within the hour.'",
+   "example": {
+    "lang": "dbt + Snowflake · incremental with lookback, dynamic table",
+    "code": "-- dbt incremental: only new rows, with a 3-day lookback\n-- so late-arriving updates still get merged.\n{{ config(materialized='incremental', unique_key='claim_id') }}\n\nSELECT * FROM {{ ref('stg_claims') }}\n{% if is_incremental() %}\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM {{ this }})\n{% endif %}\n\n-- Snowflake dynamic table: declare query + freshness,\n-- Snowflake handles the incremental refresh.\nCREATE DYNAMIC TABLE mart_claims_daily\n  TARGET_LAG = '1 hour'\n  WAREHOUSE = transform_wh\nAS\nSELECT encounter_date, provider_id, count(*) AS claims\nFROM stg_claims\nGROUP BY 1, 2;",
+    "walkthrough": [
+     "is_incremental() switches the model from full build (first run) to merge-new-rows mode.",
+     "The lookback window reprocesses recent days so late updates land — sized to how late data actually arrives.",
+     "unique_key drives the merge: matched rows update instead of duplicating.",
+     "TARGET_LAG is a freshness contract; Snowflake chooses incremental vs full refresh per change."
+    ]
+   },
+   "useWhen": [
+    "Large fact tables where full refresh cost/time dominates and changes are append/update by key.",
+    "Freshness requirements tighter than the batch schedule — dynamic tables with a target lag.",
+    "Fivetran-style landed data feeding marts that consumers want near-current."
+   ],
+   "breaksWhen": [
+    "Late data beyond the lookback window: updates silently never merge. Size lookback from real lateness, reconcile periodically.",
+    "Deletes in source: incremental append/merge misses them unless CDC/delete flags feed the model.",
+    "Query shapes dynamic tables can't refresh incrementally (certain joins/aggregations): silent full refreshes, cost surprise."
+   ],
+   "probes": [
+    {
+     "q": "Incremental or full refresh — how do you choose?",
+     "a": "Full refresh when it's cheap enough: simplest and self-healing, every run recomputes truth. Incremental when volume makes full refresh too slow or expensive, accepting that I own merge logic, lookback sizing for late data, and delete handling — plus periodic reconciliation because incremental errors compound. Dynamic tables are the managed version: declare target lag and let Snowflake refresh, watching for query shapes that force full refresh."
+    },
+    {
+     "q": "What silently breaks incremental models?",
+     "a": "Late data outside the lookback, source deletes, and schema changes. All three leave the target confidently wrong. Defenses: lookback sized from observed lateness, delete flags from CDC, tests on the boundary, and a scheduled full-refresh reconciliation to catch drift."
+    }
+   ],
+   "sayIt": "Full refresh recomputes truth and is my default when affordable. Incremental and dynamic tables process only changes for volume or freshness, at the cost of owning lookbacks, deletes, and reconciliation. In my stack that's Fivetran landing, dbt transforming, dynamic tables serving fresher marts.",
+   "inYourWork": true,
+   "drills": [
+    {
+     "id": "pipe-dbt-incremental",
+     "label": "dbt incremental pattern drill"
+    },
+    {
+     "id": "pipe-fivetran-dynamic",
+     "label": "Fivetran + dynamic tables trade"
+    },
+    {
+     "id": "pipe-late-data",
+     "label": "Late-arriving data"
+    }
+   ],
+   "bullets": [
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    }
+   ],
+   "related": [
+    "concept-cdc-merge",
+    "concept-watermarks-late-data",
+    "concept-idempotency"
+   ]
+  },
+  {
+   "id": "concept-idempotency",
+   "title": "Idempotency (safe to re-run)",
+   "group": "Pipelines & reliability",
+   "plain": "An idempotent pipeline produces the same result whether it runs once or five times — retries, backfills, and double-deliveries stop being incidents.",
+   "explain": [
+    "Pipelines fail mid-run and get retried; files get delivered twice; someone re-runs yesterday's load. If each run appends blindly, every retry duplicates data. Idempotency means the write is keyed: merge/upsert by primary key, overwrite the target partition for that date, or dedupe on an idempotency key — so run N+1 lands exactly where run N did. It's the property that makes Airflow retries, backfills, and at-least-once delivery safe.",
+    "Design for it at the sink, not by hoping the source delivers once. Deterministic output paths (partition by logical date, overwrite), MERGE by key, and 'delete the slice, then insert the slice' transactions are the standard shapes. The test: run the same load twice in a row and diff the table. If it changed, it's not idempotent, whatever the code comments say."
+   ],
+   "mentalModel": "Pressing the elevator button five times: the elevator still comes once. A non-idempotent pipeline sends five elevators — and bills you for each.",
+   "example": {
+    "lang": "SQL + Airflow thinking · overwrite-the-slice",
+    "code": "-- Idempotent daily load: replace exactly one date's slice.\n-- Re-running 2026-01-15 any number of times = same table.\nBEGIN;\nDELETE FROM mart_deliveries\nWHERE delivery_date = '2026-01-15';          -- the logical date\n\nINSERT INTO mart_deliveries\nSELECT ... FROM staging_deliveries\nWHERE delivery_date = '2026-01-15';\nCOMMIT;\n\n-- Same idea, key-based: MERGE/upsert by primary key\n-- (see CDC). Same idea, files: write to a deterministic\n-- path per logical date and overwrite, never append\n-- to a shared file.",
+    "walkthrough": [
+     "The logical date (the date the data is for) keys the slice — not the wall-clock run time.",
+     "Delete-then-insert inside one transaction: readers never see the half-loaded state.",
+     "Retries and backfills become boring: re-run the date, get the same slice.",
+     "Counts at each stage (your DAG Factory gates) prove the re-run landed the same numbers."
+    ]
+   },
+   "useWhen": [
+    "Every pipeline sink, by default: retries and backfills are certainties, not edge cases.",
+    "At-least-once sources (queues, file drops, API polls) where duplicates are expected.",
+    "Client deliveries: re-sending a corrected file for a date must replace, not duplicate."
+   ],
+   "breaksWhen": [
+    "Append-only sinks with no key: duplicates accumulate silently.",
+    "Using run timestamp instead of logical date: a retry writes a different slice than the original.",
+    "Non-deterministic transforms (now(), random) inside the load: re-runs legitimately differ."
+   ],
+   "probes": [
+    {
+     "q": "What does idempotent mean for a pipeline, and how do you achieve it?",
+     "a": "Running it twice produces the same result as running it once. I achieve it at the sink: overwrite the logical date's partition, or MERGE by primary key, with deterministic paths — never blind appends. That makes Airflow retries, backfills, and duplicate deliveries safe. The test is literal: run the load twice and diff."
+    },
+    {
+     "q": "Where does idempotency break down?",
+     "a": "Append-only sinks, wall-clock timestamps baked into rows, and side effects outside the transaction — an email or file sent before the failure can't be unsent. For deliveries, deterministic file naming per logical date plus overwrite semantics keeps re-sends safe."
+    }
+   ],
+   "sayIt": "Idempotent means re-running produces the same result: overwrite the date's slice or merge by key, keyed on logical date. It's what makes retries and backfills boring instead of dangerous, and I test it by running the load twice.",
+   "inYourWork": true,
+   "drills": [
+    {
+     "id": "design-idempotency-keys",
+     "label": "Idempotency keys drill"
+    },
+    {
+     "id": "design-rerun-safe",
+     "label": "Re-run-safe pipeline design"
+    },
+    {
+     "id": "pipe-sftp-failure",
+     "label": "SFTP delivery failure mid-run"
+    }
+   ],
+   "bullets": [
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    },
+    {
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
+    }
+   ],
+   "related": [
+    "concept-cdc-merge",
+    "concept-exactly-once",
+    "concept-backfills"
+   ]
+  },
+  {
+   "id": "concept-watermarks-late-data",
+   "title": "Watermarks and late-arriving data",
+   "group": "Pipelines & reliability",
+   "plain": "A watermark is the line that says 'data up to here is complete'; late data is whatever shows up after you've already processed past that line — every pipeline needs a policy for both.",
+   "explain": [
+    "In batch incremental loads, the watermark (high-water mark) is the max timestamp/ID processed so far; the next run takes everything after it. In streaming, a watermark is a bound on lateness: 'events older than T minus 10 minutes are too late; windows before that can close.' Either way it's a completeness claim, and reality violates it: a vendor file lands two days late, an event arrives with yesterday's timestamp, a source backfills corrections.",
+    "The policy choices: lookback windows (reprocess the last N days each run and merge — your dbt incremental pattern), allowed lateness with window updates, a late-data side output for manual handling, or restatement of affected partitions. What matters in an interview is naming the trade: tighter watermark = fresher but more late-data loss; wider lookback = more correct but more compute and later finality. And event time versus processing time: watermarks are about event time; confusing the two is how 'today's' report quietly contains last week's corrections."
+   ],
+   "mentalModel": "Closing the books for January: the watermark is the close date, late invoices are late data, and the lookback is how long you keep January open for corrections before you truly finalize.",
+   "example": {
+    "lang": "SQL / streaming pseudocode · lookback + watermark",
+    "code": "-- Batch: watermark + lookback. Reprocess 3 days behind\n-- the high-water mark so late corrections merge in.\nSELECT * FROM stg_claims\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM mart_claims);\n\n-- Streaming: watermark bounds lateness; windows close\n-- when the watermark passes their end.\nevents\n  .withWatermark(\"event_time\", \"10 minutes\")\n  .groupBy(window(\"event_time\", \"1 hour\"), \"carrier_id\")\n  .count()\n-- Events arriving >10 min behind the max event_time seen\n-- are dropped (or side-output) instead of reopening windows.",
+    "walkthrough": [
+     "Batch lookback: cheap insurance — re-merge recent days, sized to observed lateness.",
+     "Streaming watermark: trades completeness for finality; windows can't stay open forever.",
+     "Event time is when it happened; processing time is when you saw it. Watermarks track event time.",
+     "Measure actual lateness distribution before picking numbers — don't guess 10 minutes vs 3 days."
+    ]
+   },
+   "useWhen": [
+    "Any incremental load: define the watermark and the late-data policy explicitly.",
+    "Streaming aggregations that must eventually emit final window results.",
+    "Vendor/client data with known delivery delays: lookback sized to their real behavior."
+   ],
+   "breaksWhen": [
+    "Watermark advances on processing time while data is event-timed: late corrections fall behind the line and vanish.",
+    "Lookback shorter than real lateness: silent data loss that reconciliation eventually finds.",
+    "No finality policy: numbers for 'yesterday' keep changing forever and consumers stop trusting them."
+   ],
+   "probes": [
+    {
+     "q": "How do you handle late-arriving data?",
+     "a": "Explicitly, with a watermark and a lookback. Incremental loads reprocess a window behind the high-water mark — sized from how late data actually arrives — and merge by key so corrections overwrite. In streaming, the watermark bounds allowed lateness so windows can close. The trade is freshness versus completeness, and I'd rather state the policy than discover it during an incident."
+    },
+    {
+     "q": "Event time vs processing time — why does it matter?",
+     "a": "Event time is when it happened; processing time is when the pipeline saw it. Aggregating by processing time puts late events in the wrong bucket and makes backfills change history differently than live runs. Watermarks and windows should be defined on event time, with lateness policy on top."
+    }
+   ],
+   "sayIt": "A watermark declares data complete up to a point; late data violates it, so every incremental pipeline needs a stated policy — lookback windows in batch, allowed lateness in streaming. Freshness versus completeness is the trade, sized from measured lateness.",
+   "inYourWork": true,
+   "drills": [
+    {
+     "id": "pipe-late-data",
+     "label": "Late-arriving data drill"
+    },
+    {
+     "id": "pipe-dbt-incremental",
+     "label": "dbt incremental pattern"
+    },
+    {
+     "id": "spark-structured-streaming",
+     "label": "Structured Streaming"
+    }
+   ],
+   "bullets": [
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    },
+    {
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
+    }
+   ],
+   "related": [
+    "concept-dynamic-tables-incremental",
+    "concept-backfills",
+    "concept-kafka-partitions"
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Pipeline reads current-state reference data: backfill rewrites history with today's values.",
+    "Non-idempotent sinks: backfill duplicates instead of replacing.",
+    "Unbounded parallelism or no per-slice checks: fast, wrong, and expensive."
+   ],
+   "bullets": [
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    }
+   ],
+   "drills": [
+    {
+     "id": "design-backfill",
+     "label": "Backfill design drill"
+    },
+    {
+     "id": "design-rerun-safe",
+     "label": "Re-run-safe pipelines"
+    },
+    {
+     "id": "pipe-airflow-scheduling",
+     "label": "Airflow scheduling semantics"
+    }
+   ],
+   "example": {
+    "code": "# The DAG is parameterized by logical date (ds).\n# Daily run and backfill are the SAME code path.\ndef load_deliveries(ds, **_):\n    # Reads/writes exactly one date's slice, idempotently.\n    # ds comes from the schedule, never from datetime.now().\n    run_sql(f\"\"\"\n      DELETE FROM mart_deliveries WHERE delivery_date = '{ds}';\n      INSERT INTO mart_deliveries\n      SELECT ... FROM staging WHERE delivery_date = '{ds}';\n    \"\"\")\n\n# Backfill January: airflow dags backfill -s 2026-01-01 -e 2026-01-31\n# Each date overwrites its own slice; counts gated per slice.",
+    "lang": "Airflow · logical-date parameterization",
+    "walkthrough": [
+     "Logical date in, one slice out: that's the whole backfill-safety contract.",
+     "datetime.now() inside a task is a backfill bug waiting to happen.",
+     "Bound concurrency: 31 slices at once can crush the warehouse/source; stagger them.",
+     "Validate per slice (row counts, sums vs neighbors) before declaring the backfill done."
+    ]
+   },
+   "explain": [
+    "Backfills are where pipeline design gets audited. A backfill-safe pipeline is parameterized by logical date, idempotent per slice, and reads inputs as they were for that date (or knowingly re-reads current inputs and says so). Then re-running January is just running the daily job 31 times with January dates. Airflow's catchup/backfill mechanics assume exactly this shape.",
+    "The failure modes: pipelines that read 'latest' reference data (backfill applies today's dimension to January facts), non-idempotent appends (backfill duplicates), unbounded backfills that hammer source APIs or the warehouse, and no validation that backfilled numbers are sane versus neighbors. The craft: bounded parallelism, per-slice validation gates, and reconciling totals before/after — especially when the backfill is fixing a bug and stakeholders need to know what changed."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-backfills",
+   "inYourWork": true,
+   "mentalModel": "Reprinting specific pages of a ledger with corrected figures: each page is replaced cleanly, the rest of the book untouched, and you can prove what changed page by page.",
+   "plain": "A backfill re-runs a pipeline over a past date range — to load history, fix a bug's damage, or apply a logic change retroactively — safely, without disturbing current data.",
+   "probes": [
+    {
+     "a": "Parameterize by logical date, make each slice idempotent — overwrite or merge that date only — and be explicit about reference data: as-of the date, or current, knowingly. Then a backfill is the daily job run over past dates, with bounded parallelism and per-slice count validation. If a pipeline can't backfill, that's a design smell I fix before it bites.",
+     "q": "How do you make a pipeline backfill-safe?"
+    },
+    {
+     "a": "Fix the code, identify the affected slices, backfill exactly those dates with validation gates on counts and sums, reconcile before/after totals, and tell consumers what changed and by how much. Idempotent slices make the repair mechanical instead of surgical.",
+     "q": "A bug corrupted three weeks of data. Walk me through the repair."
+    }
+   ],
+   "related": [
+    "concept-idempotency",
+    "concept-watermarks-late-data"
+   ],
+   "sayIt": "Backfill-safe means logical-date parameterized and idempotent per slice, so re-running history is the same code path as the daily run. Bounded parallelism, per-slice validation, and before/after reconciliation turn repairs into routine operations.",
+   "title": "Backfills",
+   "useWhen": [
+    "New pipeline needs history; bug fix must repair past partitions; logic change applies retroactively.",
+    "Source restates historical data and downstream must match."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "No stable event ID: dedupe has nothing to key on.",
+    "Side effects outside the sink (emails, API calls) that can't be deduped or rolled back.",
+    "Believing a vendor's 'exactly-once' checkbox covers your downstream systems too."
+   ],
+   "bullets": [
+    {
+     "id": "resume-event-mentor",
+     "label": "Event-driven pipelines (Kinesis/Lambda/S3)"
+    },
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-exactly-once",
+     "label": "Exactly-once drill"
+    },
+    {
+     "id": "design-idempotency-keys",
+     "label": "Idempotency keys"
+    },
+    {
+     "id": "pipe-backpressure-dlq",
+     "label": "Backpressure and DLQs"
+    }
+   ],
+   "example": {
+    "code": "# Consumer may see the same event twice (retry after\n# a lost ack). The sink makes the second delivery a no-op.\nfor event in stream:                      # at-least-once\n    merge_into_table(\n        key=event.id,                     # idempotency key\n        row=event.payload,\n        only_if_newer_than=event.version, # stale replays lose\n    )\n# Result: each event affects the table exactly once,\n# however many times it was delivered.",
+    "lang": "Pseudocode · at-least-once in, exactly-once effect out",
+    "walkthrough": [
+     "The idempotency key (event ID) is what the sink dedupes on — it must be stable across retries.",
+     "Version/timestamp guard stops an old replay overwriting newer state.",
+     "Kafka transactions + transactional sinks automate this inside their boundary; outside it, you build it.",
+     "Same shape in batch: Airflow retry + overwrite-the-slice = exactly-once effect."
+    ]
+   },
+   "explain": [
+    "Networks fail after the receiver processed a message but before the sender got the ack — the sender retries, and now it's delivered twice. No protocol removes that ambiguity across independent systems. So delivery guarantees are: at-most-once (may lose), at-least-once (may duplicate), and 'exactly-once' as an end-to-end effect achieved by combining at-least-once transport with deduplication/idempotent writes at the sink, or transactional writes that commit offsets and output atomically (Kafka transactions, Spark checkpointing to a transactional sink).",
+    "In interviews, the tell is whether you say 'Kafka gives exactly-once' flatly, or explain the mechanism: producer idempotence + transactions within Kafka, and beyond Kafka you still need the sink to dedupe or transact. For batch pipelines the same principle wears different clothes: retries plus idempotent slices. Choose at-most-once only when loss is genuinely cheaper than duplicates — metrics sampling, maybe; money, never."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-exactly-once",
+   "inYourWork": true,
+   "mentalModel": "Mailing a check and not knowing if it arrived: you can't un-mail it or guarantee single delivery — so the bank honors the check number once and rejects the duplicate. The dedupe key is the guarantee.",
+   "plain": "True exactly-once delivery across systems is effectively impossible; what you build instead is at-least-once delivery into an idempotent sink, which produces an exactly-once result.",
+   "probes": [
+    {
+     "a": "Within Kafka, with idempotent producers and transactions, effectively yes. End to end, exactly-once is an effect you engineer: at-least-once delivery plus an idempotent or transactional sink that dedupes by key. The lost-ack ambiguity means duplicates are always possible across systems; the sink is where you absorb them. Same principle as batch retries with idempotent slices.",
+     "q": "Does Kafka give you exactly-once?"
+    },
+    {
+     "a": "At-least-once with an idempotent sink. Losing a payment is worse than seeing it twice, and dedupe by payment ID makes the duplicate harmless. At-most-once is for data where a gap is cheaper than a duplicate, which payments are not.",
+     "q": "At-least-once or at-most-once for a payments pipeline?"
+    }
+   ],
+   "related": [
+    "concept-idempotency",
+    "concept-kafka-partitions",
+    "concept-queue-vs-log"
+   ],
+   "sayIt": "Exactly-once delivery across systems isn't achievable; exactly-once effect is — at-least-once transport into an idempotent, key-deduped sink. That's the same pattern as pipeline retries with overwrite-the-slice, just in streaming clothes.",
+   "title": "Exactly-once (and why it's really at-least-once + idempotency)",
+   "useWhen": [
+    "Money, counts, client deliveries: at-least-once + idempotent sink, always.",
+    "Streaming into a table: transactional sink or dedupe-by-key merge.",
+    "At-most-once only for loss-tolerant telemetry where duplicates cost more than gaps."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "SELECT * propagation: every upstream change flows straight into marts and reports.",
+    "Contracts documented in a wiki but enforced nowhere — violations ship anyway.",
+    "Renaming/retyping in place instead of add-and-deprecate."
+   ],
+   "bullets": [
+    {
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
+    },
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    }
+   ],
+   "drills": [
+    {
+     "id": "pipe-schema-evolution",
+     "label": "Schema evolution drill"
+    },
+    {
+     "id": "design-data-contracts",
+     "label": "Data contracts design"
+    },
+    {
+     "id": "pipe-dbt-tests-deep",
+     "label": "dbt tests in depth"
+    }
+   ],
+   "example": {
+    "code": "# models/staging/schema.yml — violations fail the build\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [unique, not_null]\n      - name: status\n        tests:\n          - accepted_values:\n              values: ['paid', 'denied', 'pending']\n      - name: amount\n        tests: [not_null]   # renamed JSON field -> NULL -> FAIL\n\nsources:\n  - name: raw\n    tables:\n      - name: raw_claims\n        freshness: { warn_after: {count: 6, period: hour} }",
+    "lang": "dbt YAML · the contract, enforced by tests",
+    "walkthrough": [
+     "not_null on extracted keys turns a silent source rename into a loud build failure.",
+     "accepted_values catches new status codes before they leak into marts.",
+     "Freshness checks catch the source that simply stopped arriving.",
+     "Additive changes pass; breaking changes fail at the boundary, where they're cheap."
+    ]
+   },
+   "explain": [
+    "Sources rename fields, add columns, widen types. Downstream, a rename extracts as NULL (VARIANT), a retype fails casts, a dropped column breaks models. Tolerant patterns: land raw as-is (VARIANT/JSON) so ingestion never breaks, extract explicitly in staging so changes surface in one place, add columns as nullable, never rename in place — add new, deprecate old. Table formats and schema registries (Avro/Protobuf compatibility modes) enforce rules mechanically: backward/forward compatible changes pass, breaking ones are rejected at publish time.",
+    "A data contract is the social layer made explicit: producer commits to schema, semantics, freshness, and quality checks; consumers test against it; breaking changes get versioned and announced. In practice for your world: dbt tests at the boundary (not_null, accepted values, uniqueness), source freshness checks, and validation gates that stop a bad delivery rather than ship it. The contract is only real if a violation fails something."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-schema-evolution-contracts",
+   "inYourWork": true,
+   "mentalModel": "An API versioning policy for data: add fields freely, never silently rename or remove, and publish the changelog — because someone downstream is parsing you.",
+   "plain": "Schemas change: columns get added, renamed, retyped. Schema evolution is handling that without breaking consumers; a data contract is the explicit agreement that makes changes announced instead of discovered.",
+   "probes": [
+    {
+     "a": "Ingestion lands raw, so nothing breaks there. Staging extracts explicitly, so the renamed field comes through as NULL — and the not_null test on that column fails the build before anything downstream ships. That's the design: changes surface loudly at the boundary, in one model, instead of silently zeroing a column in production reports.",
+     "q": "A source renames a field overnight. What happens in your pipeline?"
+    },
+    {
+     "a": "An enforced agreement between producer and consumers: schema, semantics, freshness, quality checks — with tests that fail when it's violated. The document matters less than the enforcement; a contract nothing checks is a hope.",
+     "q": "What's a data contract, practically?"
+    }
+   ],
+   "related": [
+    "concept-variant-extract-once",
+    "concept-data-quality-gates",
+    "concept-medallion"
+   ],
+   "sayIt": "Land raw, extract explicitly, test at the boundary: schema changes then fail loudly in staging instead of silently corrupting marts. A data contract is that agreement made explicit — and it's only real if a violation fails a build or a gate.",
+   "title": "Schema evolution and data contracts",
+   "useWhen": [
+    "Any source you don't control: assume it will change without telling you.",
+    "Multiple consumers of a model/table: the contract is what they code against.",
+    "Streaming with a schema registry: compatibility modes enforced at publish."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Gates that only warn and nobody reads: alert fatigue turns them into decoration.",
+    "Checking counts but not sums/grain: fan-out and DECIMAL drift sail through.",
+    "Gates so brittle they fail on legitimate change weekly — then people bypass them."
+   ],
+   "bullets": [
+    {
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
+    },
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    },
+    {
+     "id": "resume-databricks-ge",
+     "label": "Databricks + Great Expectations"
+    }
+   ],
+   "drills": [
+    {
+     "id": "design-data-quality",
+     "label": "Data quality system design"
+    },
+    {
+     "id": "pipe-dbt-tests-deep",
+     "label": "dbt tests in depth"
+    },
+    {
+     "id": "sql-amount-mismatch",
+     "label": "DECIMAL vs FLOAT amount mismatch"
+    },
+    {
+     "id": "story-dag-factory",
+     "label": "Story: DAG Factory gates"
+    }
+   ],
+   "example": {
+    "code": "-- Gate: counts must reconcile across stages, or STOP.\nSELECT\n  (SELECT count(*) FROM landed)     AS landed_rows,\n  (SELECT count(*) FROM transformed) AS transformed_rows,\n  (SELECT count(*) FROM delivered)   AS delivered_rows;\n-- landed <> transformed (beyond known filters) -> fail the run\n\n-- Reconciliation: amounts must match the source total\nSELECT\n  (SELECT sum(amount) FROM source_claims\n    WHERE delivery_date = '2026-01-15') AS source_total,\n  (SELECT sum(amount) FROM delivered\n    WHERE delivery_date = '2026-01-15') AS delivered_total;\n-- Mismatch -> do not deliver. Alert with both numbers.",
+    "lang": "SQL · stage-count gate + reconciliation",
+    "walkthrough": [
+     "Count at every stage: the stage where counts diverge is where the bug lives.",
+     "Known filters explain known deltas; unexplained deltas fail the gate.",
+     "Reconcile sums, not just counts — fan-out and type drift pass count checks and fail sum checks.",
+     "Fail closed for client deliveries: no file beats a wrong file."
+    ]
+   },
+   "explain": [
+    "Your DAG Factory pattern: count rows at every stage — landed, transformed, delivered — and reconcile them; a mismatch stops the delivery. Gates generalize that: schema/type checks at landing, uniqueness and not-null at staging, business rules in marts (amounts non-negative, statuses valid), and reconciliation against source totals (row counts, sum of amounts) before anything ships. Each gate answers 'how would we know if this were wrong?' for a specific failure mode.",
+    "The design choices: hard fail versus warn (client deliveries hard-fail; exploratory marts can warn), where gates sit (as early as the failure is detectable — cheap), and what happens on failure (stop and alert with the counts attached, quarantine the bad slice, never silently drop). Great Expectations / dbt tests are the tooling; the concept is that quality is a pipeline stage with teeth, not a dashboard someone glances at."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-data-quality-gates",
+   "inYourWork": true,
+   "mentalModel": "Airport security checkpoints between stages: bags are counted and scanned at each transfer, and a mismatch stops the plane — it doesn't get discovered at the destination.",
+   "plain": "A gate is a check that can stop the pipeline: counts, sums, and rules validated at each stage, so bad data fails the run instead of reaching a client or a dashboard.",
+   "probes": [
+    {
+     "a": "Validation gates at each stage: row counts landed versus transformed versus delivered, reconciled sums against source, uniqueness and not-null tests at the boundary. A mismatch stops the delivery and alerts with the numbers — fail closed, because no file beats a wrong file. That's the DAG Factory pattern: config-driven pipelines where every delivery passes the same gates.",
+     "q": "How do you make sure bad data doesn't reach clients?"
+    },
+    {
+     "a": "dbt tests live with the models — uniqueness, relationships, accepted values, custom SQL assertions — and run in the transformation DAG. Great Expectations is a broader validation framework, useful at landing and outside dbt's reach. The tool matters less than placement: checks at stage boundaries, with hard-fail semantics where consumers are external.",
+     "q": "dbt tests versus Great Expectations — what's the difference?"
+    }
+   ],
+   "related": [
+    "concept-grain-fanout",
+    "concept-decimal-vs-float",
+    "concept-schema-evolution-contracts"
+   ],
+   "sayIt": "Quality gates are checks with teeth at stage boundaries: counts and sums reconciled at every step, tests at the boundary, and hard failure before anything reaches a client. Fail closed — no delivery beats a wrong delivery.",
+   "title": "Data quality gates and reconciliation",
+   "useWhen": [
+    "Client-facing deliveries and finance-adjacent data: hard gates, fail closed.",
+    "Every stage boundary in a multi-step pipeline: counts in, counts out.",
+    "After incidents: each postmortem should leave a gate behind."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Layer theater: copies without contracts, logic smeared everywhere.",
+    "Confusing layers with environments (bronze=dev) — a tell that the pattern isn't understood.",
+    "Gold logic duplicated per consumer because gold has no owned definitions."
+   ],
+   "bullets": [
+    {
+     "id": "resume-medallion",
+     "label": "Medallion-style layers"
+    }
+   ],
+   "drills": [
+    {
+     "id": "model-medallion",
+     "label": "Medallion architecture drill"
+    },
+    {
+     "id": "pipe-orchestration-roles",
+     "label": "Orchestration roles"
+    },
+    {
+     "id": "model-star-vs-obt",
+     "label": "Star schema vs one big table"
+    }
+   ],
+   "example": {
+    "code": "-- BRONZE (Databricks): raw as landed, append-only\n--   raw_claims(payload VARIANT, landed_at, source_file)\n--   Contract: nothing lost, replayable, schema-on-read.\n\n-- SILVER (Databricks staging): typed, deduped, tested\n--   stg_claims(claim_id, encounter_date, provider_id,\n--              patient_id, status, amount NUMBER(10,2))\n--   Contract: declared grain, not_null keys, exact types.\n\n-- GOLD (Snowflake marts): business-ready\n--   mart_claims_daily(encounter_date, provider_id, claims, paid)\n--   Contract: tested metrics, consumer-facing, documented.\n-- Layers exist in EACH environment: bronze != dev, gold != prod.",
+    "lang": "Layer map · contracts, not just names",
+    "walkthrough": [
+     "Bronze keeps everything: when silver logic is wrong, replay from bronze instead of re-extracting.",
+     "Silver is where VARIANT gets extracted once and types/grain are enforced.",
+     "Gold holds business definitions — one place, tested, so two dashboards can't disagree.",
+     "Say 'Medallion-style' and name where each layer lives; precision beats buzzword."
+    ]
+   },
+   "explain": [
+    "Bronze: append-only raw landing, schema-on-read, nothing thrown away — your replay/recovery source. Silver: parsed, typed, deduped, conformed entities at a declared grain — the extract-once staging idea, generalized. Gold: aggregated, business-modeled marts consumers query. The value isn't the names; it's that each layer has rules: bronze never loses data, silver is where quality is enforced, gold is where business logic lives and is tested.",
+    "Your variant, and say it precisely: Medallion-style — bronze/silver staging in Databricks, gold in Snowflake; layers exist within each environment (bronze is not dev, gold is not prod — layers ≠ environments). The failure mode is layer theater: three copies of the same table with no contracts between them, or business logic smeared across all three. If a layer doesn't add a guarantee, it shouldn't exist."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-medallion",
+   "inYourWork": true,
+   "mentalModel": "A refinery: crude oil (bronze), refined fuel (silver), bottled products on shelves (gold). Each stage has quality checks, and you can always go back to the crude.",
+   "plain": "Medallion layers data by refinement: bronze is raw as landed, silver is cleaned/typed/deduped, gold is business-ready marts — each layer a contract, not just a folder name.",
+   "probes": [
+    {
+     "a": "Medallion-style: bronze and silver staging in Databricks, gold marts in Snowflake. Bronze lands raw and append-only so anything can be replayed; silver extracts and types it once, deduped at a declared grain with tests; gold is the business-ready layer consumers query. Layers exist within each environment — bronze isn't dev and gold isn't prod; that distinction matters.",
+     "q": "Explain your Medallion setup."
+    },
+    {
+     "a": "It can be, if it's just folder names. The substance is the contracts: bronze loses nothing, silver enforces grain/types/quality, gold owns business definitions. If a layer adds no guarantee, I wouldn't keep it — the pattern earns its place through replayability and enforced boundaries.",
+     "q": "Isn't Medallion just renaming staging/marts?"
+    }
+   ],
+   "related": [
+    "concept-variant-extract-once",
+    "concept-schema-evolution-contracts",
+    "concept-star-obt-vault"
+   ],
+   "sayIt": "Medallion-style layers: bronze raw and replayable, silver typed and tested at a declared grain, gold business-ready — in my case bronze/silver in Databricks, gold in Snowflake, layers within each environment. Contracts between layers are the point, not the names.",
+   "title": "Medallion architecture (bronze / silver / gold)",
+   "useWhen": [
+    "Lakehouse/warehouse pipelines with multiple consumers and replay needs.",
+    "Separating 'what the source sent' from 'what we believe' from 'what the business reports'.",
+    "Regulated/audited data: bronze is the evidence trail."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "OBT as the only model: every new question needs a new table; dimension history is lost or duplicated.",
+    "Star with non-conformed dimensions: 'client' means three things in three facts and reports disagree.",
+    "Vault without a consumption layer: analysts drown in joins and build shadow extracts."
+   ],
+   "bullets": [
+    {
+     "id": "resume-delivery-grain",
+     "label": "Delivery model grain"
+    },
+    {
+     "id": "resume-medallion",
+     "label": "Medallion-style layers"
+    }
+   ],
+   "drills": [
+    {
+     "id": "model-star-vs-obt",
+     "label": "Star schema vs one big table drill"
+    },
+    {
+     "id": "model-data-vault",
+     "label": "Data Vault"
+    },
+    {
+     "id": "model-fact-grain",
+     "label": "Fact table grain"
+    },
+    {
+     "id": "model-conformed-dims",
+     "label": "Conformed dimensions"
+    }
+   ],
+   "example": {
+    "code": "-- STAR: fact at declared grain + conformed dimensions\n-- fact_deliveries(client_key, audience_key, identifier_key,\n--                 delivery_date_key, deliveries, amount)\n-- dim_client(client_key, client_name, segment, ...)\n-- Query joins fact -> dims; 'client' defined once.\n\n-- ONE BIG TABLE: pre-joined flat, grain enforced at build\n-- obt_deliveries(client_name, segment, audience, identifier,\n--                delivery_date, deliveries, amount)\n-- Fast reads; dimension change = rebuild/backfill the table.\n\n-- DATA VAULT: keys, relationships, historized attributes\n-- hub_client(client_hk, client_bk, load_ts, record_source)\n-- link_delivery(client_hk, audience_hk, delivery_hk, ...)\n-- sat_client(client_hk, load_ts, client_name, segment, ...)\n-- Full history + lineage; consumption layer built on top.",
+    "lang": "SQL shapes · same delivery data, three models",
+    "walkthrough": [
+     "Grain first in all three: per client × audience × identifier × delivery date in your delivery model.",
+     "Star: consistency and lean storage; joins at query time, fan-out risk managed by dimension uniqueness.",
+     "OBT: read speed and simplicity; write-time grain enforcement, expensive dimension updates.",
+     "Vault: change absorption and audit; query complexity pushed to a consumption layer."
+    ]
+   },
+   "explain": [
+    "Star schema: a fact table at a declared grain (one row per delivery) with foreign keys to dimension tables (client, audience, date). Dimensions are conformed — shared across facts — so 'client' means one thing everywhere. Queries join at read time; storage is lean; definitions are consistent. It's the default for BI because tools and humans both understand it.",
+    "One big table (OBT) pre-joins everything flat: fast, simple queries, no join fan-out risk at read time — at the cost of duplicated dimension attributes, painful updates when a dimension changes, and grain discipline that must be enforced at build time. It shines for a single well-defined consumption pattern (a dashboard, an ML feature set). Data Vault goes the other direction: hubs (business keys), links (relationships), satellites (attributes with history) — built to absorb source change and provide full audit lineage, at the cost of many joins to answer simple questions, usually with a star/OBT layer on top for consumption. Learn Vault to discuss it; don't claim it without having built it."
+   ],
+   "group": "Modeling",
+   "id": "concept-star-obt-vault",
+   "inYourWork": true,
+   "mentalModel": "Star: a well-organized warehouse with labeled shelves. OBT: everything for tonight's dinner pre-packed in one box. Vault: an archive that records every version of every document, forever, with receipts.",
+   "plain": "Three ways to shape analytical data: star schema (facts joined to dimensions), one big table (pre-joined flat), Data Vault (hubs/links/satellites built for auditability and change). Pick by consumer and change rate, not fashion.",
+   "probes": [
+    {
+     "a": "Depends on consumption. Star with conformed dimensions when multiple teams/facts share definitions and dimensions evolve — consistency wins. OBT when one query pattern dominates and join cost is measurably the bottleneck, accepting rebuild cost on dimension change. Often both: star as the modeled layer, OBT marts on top for specific consumers. Grain discipline either way.",
+     "q": "Star schema or one big table?"
+    },
+    {
+     "a": "Hubs for business keys, links for relationships, satellites for historized attributes — designed to absorb source change and keep full audit lineage. I'd consider it for an enterprise integration layer with volatile sources and strict audit needs, with a star/OBT consumption layer on top. I haven't built Vault in production; my modeling work is dimensional/medallion-style, and I'd say so plainly.",
+     "q": "What is Data Vault and when would you use it?"
+    }
+   ],
+   "related": [
+    "concept-grain-fanout",
+    "concept-scd2",
+    "concept-medallion"
+   ],
+   "sayIt": "Star for shared definitions and evolving dimensions, one-big-table for a dominant consumption pattern, Data Vault when auditability and source volatility justify its join cost — usually with a consumption layer on top. Grain and conformed definitions matter more than the label.",
+   "title": "Star schema vs one-big-table vs Data Vault",
+   "useWhen": [
+    "Star: shared BI across teams, conformed definitions, evolving dimensions (SCD).",
+    "OBT: one dominant query pattern, dashboard/ML consumption, join cost actually measured as the problem.",
+    "Vault: many volatile sources, strict audit/lineage requirements, enterprise integration layer."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Joining without effective dates: fan-out inflates every total.",
+    "Versioning every attribute including noise: dimension explodes with meaningless versions.",
+    "Late-arriving changes with past effective dates: boundaries need restatement logic."
+   ],
+   "bullets": [
+    {
+     "id": "resume-delivery-grain",
+     "label": "Delivery model grain"
+    }
+   ],
+   "drills": [
+    {
+     "id": "model-scd2",
+     "label": "SCD Type 2 drill"
+    },
+    {
+     "id": "model-scd-types",
+     "label": "SCD types"
+    },
+    {
+     "id": "pipe-dbt-snapshots",
+     "label": "dbt snapshots"
+    },
+    {
+     "id": "sql-fanout",
+     "label": "Join fan-out"
+    }
+   ],
+   "example": {
+    "code": "-- dim_client: one row per client per version\n-- client_key | client_id | segment    | effective_from | effective_to | is_current\n-- 101        | C-9       | SMB        | 2025-01-01     | 2026-03-01   | false\n-- 102        | C-9       | Mid-Market | 2026-03-01     | NULL         | true\n\n-- As-of join: the version effective at fact time.\n-- WITHOUT the date condition this fans out per version.\nSELECT f.delivery_date, d.segment, sum(f.amount)\nFROM fact_deliveries f\nJOIN dim_client d\n  ON d.client_id = f.client_id\n AND f.delivery_date >= d.effective_from\n AND (d.effective_to IS NULL OR f.delivery_date < d.effective_to)\nGROUP BY 1, 2;\n\n-- dbt snapshots automate the versioning from source.",
+    "lang": "SQL · SCD2 dimension + as-of join",
+    "walkthrough": [
+     "Surrogate key per version; business key (client_id) repeats across versions.",
+     "The effective-date range condition is what prevents fan-out — never join Type 2 on business key alone.",
+     "Current-only reporting filters is_current; historical reporting joins as-of.",
+     "Decide per attribute: some attributes overwrite (Type 1, typo fixes), some version (Type 2, segment)."
+    ]
+   },
+   "explain": [
+    "Type 1 overwrites: simple, history lost — last year's report changes when the client re-segments. Type 2 versions: close the old row (effective_to = change date, is_current = false), insert a new row (effective_from = change date, is_current = true), each with its own surrogate key. Facts join to the version effective at fact time — or store the surrogate key at load time, which freezes the association. Type 3 keeps previous value in a column; rarely worth it.",
+    "The mechanics that bite: joining facts to a Type 2 dimension without the effective-date condition fans out (one fact, many versions) — the classic grain bug. Late-arriving dimension changes require restating version boundaries. dbt snapshots automate Type 2 from a source table (timestamp or check strategy), which is the pragmatic implementation in your stack."
+   ],
+   "group": "Modeling",
+   "id": "concept-scd2",
+   "inYourWork": true,
+   "mentalModel": "A personnel file with dated entries instead of an erasable whiteboard: 'segment = SMB until March, Mid-Market from March' — and March reports still say SMB.",
+   "plain": "When a dimension attribute changes — a client moves segment — SCD2 keeps every version as its own row with effective dates, so history reports use the value as it was then, not as it is now.",
+   "probes": [
+    {
+     "a": "Decide if history matters. If reports must show the value as it was, SCD Type 2: versioned rows with effective_from/effective_to and is_current, facts join as-of fact date — and that date condition is critical, because joining on business key alone fans out. dbt snapshots automate the versioning. If history doesn't matter, Type 1 overwrite and keep it simple.",
+     "q": "How do you handle a dimension attribute that changes over time?"
+    },
+    {
+     "a": "The business question: 'segment as it is now' versus 'segment as it was then.' I ask which report would be wrong under each choice, version only the attributes where as-was matters, and document it in the model.",
+     "q": "Type 1 vs Type 2 — who decides?"
+    }
+   ],
+   "related": [
+    "concept-star-obt-vault",
+    "concept-grain-fanout"
+   ],
+   "sayIt": "SCD2 versions dimension rows with effective dates so history reports as-was; facts join as-of, never on business key alone or they fan out. dbt snapshots automate it. Version only attributes where history matters — Type 1 overwrite for the rest.",
+   "title": "Slowly changing dimensions (SCD Type 2)",
+   "useWhen": [
+    "Attributes that change and history must report as-was: segment, territory, status, pricing tier.",
+    "Audited reporting where restating history silently is unacceptable."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Averaging averages / summing percentages in BI tools with drag-and-drop defaults.",
+    "Summing distinct counts across days to get 'monthly uniques'.",
+    "Two teams defining the same metric differently in different models."
+   ],
+   "bullets": [
+    {
+     "id": "resume-delivery-grain",
+     "label": "Delivery model grain"
+    },
+    {
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
+    }
+   ],
+   "drills": [
+    {
+     "id": "model-additive-measures",
+     "label": "Additive measures drill"
+    },
+    {
+     "id": "model-metric-definition",
+     "label": "Metric definitions"
+    },
+    {
+     "id": "design-metrics-layer",
+     "label": "Metrics layer design"
+    }
+   ],
+   "example": {
+    "code": "-- WRONG: averaging pre-computed rates (unweighted)\nSELECT avg(paid_rate) FROM mart_claims_daily;\n\n-- RIGHT: store additive components, divide at query time\nSELECT\n  sum(paid_claims) * 1.0 / nullif(sum(total_claims), 0) AS paid_rate,\n  sum(paid_amount) AS paid_amount          -- additive: safe to sum\nFROM mart_claims_daily\nWHERE encounter_date >= '2026-01-01';\n\n-- Semi-additive: balance sums across accounts, not across days\nSELECT account_date, sum(balance)\nFROM fact_balances\nWHERE account_date = '2026-01-15'          -- one day only\nGROUP BY 1;",
+    "lang": "SQL · store components, compute ratios at query time",
+    "walkthrough": [
+     "Store counts and sums (additive); derive rates/averages in the query.",
+     "Distinct counts don't sum across groups — count distinct at the grain you report.",
+     "Balances/inventory: pick the snapshot date, then sum across entities.",
+     "Define the metric once in gold; dashboards consume, never re-derive."
+    ]
+   },
+   "explain": [
+    "Fully additive: sum across time, client, audience — revenue, deliveries. Semi-additive: sum across some dimensions but not time — account balance, inventory on hand (sum across accounts today, never across days). Non-additive: ratios, percentages, averages, distinct counts — store numerator and denominator (or the grain-level rows) and compute at query time; averaging averages is wrong unless weighted.",
+    "Metric definitions are the governance layer on top: 'paid claims' defined once, in the gold model / metrics layer, tested — not re-derived in five dashboards. Your amount-mismatch story is the cautionary tale: two models, two definitions (and two types), two answers. The fix is one definition, one type, reconciliation gates."
+   ],
+   "group": "Modeling",
+   "id": "concept-additive-measures",
+   "inYourWork": true,
+   "mentalModel": "You can add the water poured each day (additive), but not the water level in the tank each day (semi-additive) — and 'average temperature' needs the readings, not the average of daily averages.",
+   "plain": "An additive measure can be summed across any dimension (amount, count); semi/non-additive ones can't (balances, ratios, distinct counts) — summing them anyway is how dashboards lie.",
+   "probes": [
+    {
+     "a": "Because days have different volumes — an unweighted average of rates treats a 10-visit day like a 10,000-visit day. Rates are non-additive: store conversions and visits as additive components and divide at query time. Same family: balances are semi-additive, distinct counts don't sum across groups.",
+     "q": "Why can't you just average the daily conversion rates?"
+    },
+    {
+     "a": "Find the definitions. Usually it's grain, filters, types, or two models computing 'revenue' differently — I hit a version of this with DECIMAL versus FLOAT across two models. The durable fix is one metric definition in the gold layer, exact types, and reconciliation gates so divergence fails loudly instead of reaching a dashboard.",
+     "q": "Two dashboards show different revenue. What do you do?"
+    }
+   ],
+   "related": [
+    "concept-grain-fanout",
+    "concept-star-obt-vault",
+    "concept-decimal-vs-float"
+   ],
+   "sayIt": "Additive measures sum anywhere; balances are semi-additive; ratios and distinct counts are non-additive — store components and compute at query time. And define each metric once in gold, or two dashboards will eventually disagree.",
+   "title": "Additive measures and metric definitions",
+   "useWhen": [
+    "Designing fact tables: classify every measure before someone sums it wrong.",
+    "Pre-aggregated marts: store components so rollups stay correct.",
+    "Metric disputes: settle by pointing at the one definition + reconciliation."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Hot partition key: one partition/consumer drowns while others idle.",
+    "Needing global ordering: one partition, no parallelism — usually the requirement is really per-entity.",
+    "Partition count too low for future throughput: raising it later reshuffles key mapping."
+   ],
+   "bullets": [
+    {
+     "id": "resume-event-mentor",
+     "label": "Event-driven pipelines (Kinesis/Lambda/S3)"
+    }
+   ],
+   "drills": [
+    {
+     "id": "spark-kafka-partitions",
+     "label": "Kafka/Kinesis partitioning drill"
+    },
+    {
+     "id": "design-queue-vs-log",
+     "label": "Queue vs log design"
+    },
+    {
+     "id": "spark-kafka-vs-batch",
+     "label": "Kafka vs batch"
+    }
+   ],
+   "example": {
+    "code": "# Producer: key by entity -> that entity's events stay\n# ordered within one partition.\nproducer.send(topic=\"claim-events\",\n              key=event.claim_id,        # ordering key\n              value=event)\n\n# Consumer group: partitions split across members.\n# 12 partitions -> at most 12 active consumers.\nfor record in consumer:                  # at-least-once\n    process_idempotently(record)         # dedupe by event id\n    consumer.commit(record.offset)       # commit AFTER processing\n# Crash before commit -> redelivery -> idempotent sink absorbs it.",
+    "lang": "Pseudocode · keying for order, consuming for safety",
+    "walkthrough": [
+     "Partition key = ordering scope + load distribution. Choose it deliberately.",
+     "Parallelism ceiling is partition count; repartitioning later breaks key ordering assumptions.",
+     "Commit-after-processing + idempotent sink = exactly-once effect (see that concept).",
+     "Retention + replay: new consumer group re-reads history — backfill for streams."
+    ]
+   },
+   "explain": [
+    "Producers append events to a topic; the partition key (hash of, say, claim_id) decides which partition an event lands in. Within a partition, order is strict and offsets are sequential. Across partitions, no ordering guarantee. So the key choice is a semantics choice: key by entity ID and that entity's events stay ordered; key randomly and you get balance without order. A hot key skews one partition — the streaming cousin of Spark skew.",
+    "Consumers read in groups: each partition is assigned to one consumer in the group, so max parallelism = partition count, and adding consumers beyond that adds idle members. Offsets are committed per partition — commit after processing for at-least-once (duplicates possible), before for at-most-once (loss possible). Retention turns the log into replayable history: a new consumer group can re-read from the beginning, which is what makes Kappa-style reprocessing possible. Kinesis shards are the same idea with different names — your event pipelines' home turf."
+   ],
+   "group": "Streaming & system design",
+   "id": "concept-kafka-partitions",
+   "inYourWork": true,
+   "mentalModel": "A post office with N service lines: each line is strictly first-come-first-served, but there's no global order across lines — and hiring more clerks than lines doesn't speed anything up.",
+   "plain": "A Kafka topic is split into partitions — parallel, ordered logs. Ordering is guaranteed only within a partition, and parallelism is capped by partition count.",
+   "probes": [
+    {
+     "a": "Only within a partition. Key events by entity ID and that entity's events land in one partition, in order; across partitions there's no guarantee. So the partition key is a semantics decision: ordering scope versus load balance. Parallelism is capped at partition count, since each partition goes to one consumer per group.",
+     "q": "How does Kafka guarantee ordering?"
+    },
+    {
+     "a": "A queue deletes messages as they're consumed and suits work distribution — each task done once by one worker. A log like Kafka retains events for replay and lets multiple consumer groups read independently at their own pace. If I need reprocessing, audit, or several downstream consumers, log; if it's a job queue, queue. Kinesis is the same log idea in AWS, which is where my event work has been.",
+     "q": "Kafka versus a queue — when which?"
+    }
+   ],
+   "related": [
+    "concept-queue-vs-log",
+    "concept-exactly-once",
+    "concept-lambda-kappa"
+   ],
+   "sayIt": "Kafka topics split into partitions: ordered within a partition, parallel across them, keyed by entity when per-entity order matters. Consumer parallelism caps at partition count, offsets commit after processing, and retention gives replay — the log properties a queue doesn't have.",
+   "title": "Kafka partitions, ordering, and consumer groups",
+   "useWhen": [
+    "Event streams needing replay, multiple independent consumers, or per-entity ordering.",
+    "Decoupling producers from consumers with durable buffering (backpressure absorption).",
+    "CDC streams: key by primary key so changes per row stay ordered."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Queue used as an event bus: late-joining consumers miss history; fan-out bolted on per consumer.",
+    "Log used as a job queue: offset management and redelivery semantics fight you.",
+    "No DLQ/poison handling in either: one bad message blocks a partition or loops forever."
+   ],
+   "bullets": [
+    {
+     "id": "resume-event-mentor",
+     "label": "Event-driven pipelines (Kinesis/Lambda/S3)"
+    }
+   ],
+   "drills": [
+    {
+     "id": "design-queue-vs-log",
+     "label": "Queue vs log design drill"
+    },
+    {
+     "id": "pipe-backpressure-dlq",
+     "label": "Backpressure and DLQs"
+    },
+    {
+     "id": "spark-kafka-partitions",
+     "label": "Kafka/Kinesis partitioning"
+    }
+   ],
+   "example": {
+    "code": "# QUEUE (SQS): work distribution\n#   producer -> [resize-image job] -> one worker -> deleted\n#   DLQ catches poison jobs after N failures.\n#   Question it answers: \"who does this task?\"\n\n# LOG (Kafka/Kinesis): fact distribution\n#   producer -> claim-events (retained 7d)\n#     -> consumer group A: real-time dashboard\n#     -> consumer group B: warehouse loader\n#     -> consumer group C (added next month): replay from start\n#   Question it answers: \"what happened, in order?\"",
+    "lang": "Design sketch · same event, two shapes",
+    "walkthrough": [
+     "Deletion on ack is the queue's defining trait — and its limitation.",
+     "Retention + offsets are the log's: replay, audit, independent consumers.",
+     "DLQs exist in both worlds for poison messages; handling differs (skip vs park).",
+     "Hybrid is common: log for facts, queue for the tasks those facts trigger."
+    ]
+   },
+   "explain": [
+    "Queue (SQS, RabbitMQ): competing consumers, message deleted on ack, visibility timeouts, dead-letter queues for poison messages. Perfect for 'process this file / send this email' where each unit of work should happen once and then disappear. No replay: once consumed, it's gone; a second system wanting the same events needs its own queue and fan-out at publish time.",
+    "Log (Kafka, Kinesis): append-only, retained, offset-based. Consumer groups track their own position; new consumers replay history; the log doubles as an audit trail and a backfill source. Cost: you manage offsets, retention, partitioning, and idempotent consumers. The interview distinction is work versus facts: tasks to execute → queue; events that happened, that multiple systems may care about now or later → log."
+   ],
+   "group": "Streaming & system design",
+   "id": "concept-queue-vs-log",
+   "inYourWork": true,
+   "mentalModel": "A queue is a to-do list crossed off as items complete. A log is a journal: entries stay, anyone can re-read from any page, and latecomers can catch up.",
+   "plain": "A queue hands each message to one worker and deletes it — built for distributing work. A log keeps an ordered, replayable record that many consumers read independently — built for distributing facts.",
+   "probes": [
+    {
+     "a": "I ask whether it's work or facts. Tasks that one worker should execute and discard: queue, with a DLQ. Events that happened, that multiple consumers need now or later, with replay: log. My event work has been Kinesis/Lambda — log semantics with serverless consumers — and the idempotent-sink discipline that comes with at-least-once delivery.",
+     "q": "Queue or Kafka for this system?"
+    },
+    {
+     "a": "History disappears on consumption, so a new consumer can't replay, and every additional consumer needs publish-time fan-out. You end up rebuilding a log badly. The reverse — log as job queue — fights offset semantics for per-message ack/retry.",
+     "q": "What breaks if you use a queue as an event bus?"
+    }
+   ],
+   "related": [
+    "concept-kafka-partitions",
+    "concept-exactly-once",
+    "concept-lambda-kappa"
+   ],
+   "sayIt": "Queues distribute work: one worker, deleted on ack. Logs distribute facts: retained, replayable, many independent consumers. Work versus facts is the deciding question, and hybrids use the log as record with queues for tasks.",
+   "title": "Queue vs log",
+   "useWhen": [
+    "Queue: job/task distribution, request smoothing, exactly-one-worker semantics.",
+    "Log: event streaming, CDC, audit/replay, multiple independent consumers.",
+    "Both: log as the record, queues fanning out work from it."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Streaming chosen for fashion: state, lateness, and exactly-once complexity bought for a daily report.",
+    "Kappa without retention: can't replay what you didn't keep.",
+    "Lambda logic drift: batch and speed layers disagree and nobody knows which is truth."
+   ],
+   "bullets": [
+    {
+     "id": "resume-event-mentor",
+     "label": "Event-driven pipelines (Kinesis/Lambda/S3)"
+    }
+   ],
+   "drills": [
+    {
+     "id": "design-lambda-kappa",
+     "label": "Lambda vs Kappa drill"
+    },
+    {
+     "id": "spark-kafka-vs-batch",
+     "label": "Kafka vs batch"
+    },
+    {
+     "id": "spark-structured-streaming",
+     "label": "Structured Streaming"
+    }
+   ],
+   "example": {
+    "code": "# LAMBDA: two paths, merged serving\n#   events -> batch layer (full history, correct, slow) --+\n#   events -> speed layer (recent, approximate, fast) ----+-> serving\n#   Cost: two implementations of the same logic.\n\n# KAPPA: one path, replay for reprocessing\n#   events -> Kafka log (retained) -> stream processor -> output\n#   Fix logic -> replay log through new code -> new output.\n#   Cost: retention + streaming state/lateness discipline.\n\n# BATCH ONLY: one path, scheduled\n#   sources -> Airflow/dbt (hourly/daily) -> warehouse marts\n#   Cost: freshness floor. Benefit: simplest correctness story.",
+    "lang": "Architecture sketch · three shapes",
+    "walkthrough": [
+     "Lambda's merge layer is where inconsistencies surface to users.",
+     "Kappa's replay is a backfill — same idempotency discipline as batch backfills.",
+     "Batch vs streaming is a latency-requirement question first, technology second.",
+     "Spark Structured Streaming / Flink blur the line: streaming as incremental micro-batch over a log."
+    ]
+   },
+   "explain": [
+    "Lambda architecture (2010s): a batch layer recomputes correct results over all history, a speed layer streams recent data approximately, and a serving layer merges them. You get low latency plus eventual correctness — at the cost of maintaining two codebases that must agree, which they reliably don't. Every bug exists twice; every logic change ships twice.",
+    "Kappa: one streaming path; history lives in a retained log (Kafka), and reprocessing means replaying the log through the (fixed) stream processor into a new output. One codebase, replay as backfill. It demands a log with enough retention and stream processors that handle late data/state well. And the honest third option: batch only. If freshness needs are hourly/daily, a well-built batch pipeline (your Airflow/dbt world) is simpler, cheaper, and easier to make correct than either. Streaming earns its complexity when latency requirements are real — minutes, not 'would be nice.' Concept knowledge: discuss it, don't claim a Lambda build."
+   ],
+   "group": "Streaming & system design",
+   "id": "concept-lambda-kappa",
+   "inYourWork": false,
+   "mentalModel": "Lambda: two kitchens cooking the same menu, one slow-and-perfect, one fast-and-approximate, waiters merging plates. Kappa: one kitchen, and the recipe book plus ingredient log let you recook history. Batch: one kitchen, dinner at seven, no pretense otherwise.",
+   "plain": "Lambda runs batch and streaming paths in parallel and merges their outputs; Kappa runs only streaming and reprocesses history by replaying the log. Modern tooling mostly makes Kappa — or just batch — the sane default.",
+   "probes": [
+    {
+     "a": "Kappa if streaming is justified at all: one code path, history in a retained log, reprocessing by replay. Lambda's two implementations of the same logic drift apart — that maintenance cost is why the industry moved on. But my first question is whether streaming is justified: if freshness needs are hourly, batch with good idempotency and gates is simpler and more correct. My production work is batch plus event-driven ingestion; I'd present Lambda/Kappa as design knowledge, not claimed experience.",
+     "q": "Lambda or Kappa?"
+    },
+    {
+     "a": "When a decision depends on minutes-old data — fraud, live operations, user-facing freshness. Otherwise batch wins on simplicity, cost, and correctness. The latency requirement should be a number from the business, not a preference.",
+     "q": "When does streaming beat batch?"
+    }
+   ],
+   "related": [
+    "concept-kafka-partitions",
+    "concept-queue-vs-log",
+    "concept-watermarks-late-data"
+   ],
+   "sayIt": "Lambda duplicates logic across batch and streaming paths; Kappa keeps one streaming path and replays a retained log to reprocess. Both are answers to a real latency requirement — without one, well-built batch is the right architecture, and that's most analytics.",
+   "title": "Lambda vs Kappa architecture (and batch vs streaming)",
+   "useWhen": [
+    "Kappa: real low-latency needs plus retained log plus replay discipline.",
+    "Batch: freshness in hours/days — most analytics, most of your work, honestly.",
+    "Lambda: rarely today; mostly of historical/interview interest."
+   ]
+  },
+  {
+   "breaksWhen": [
+    "Claiming 'CA' for a distributed system: partitions make it CP or AP in practice.",
+    "AP without a conflict-resolution story: divergence discovered by users.",
+    "Strong consistency demanded everywhere by default: availability and latency paid for nothing."
+   ],
+   "bullets": [],
+   "drills": [
+    {
+     "id": "design-cap",
+     "label": "CAP theorem drill"
+    },
+    {
+     "id": "design-prod-vs-analytical",
+     "label": "Production vs analytical stores"
+    },
+    {
+     "id": "spark-exactly-once",
+     "label": "Exactly-once"
+    }
+   ],
+   "example": {
+    "code": "# CP choice (e.g. Postgres primary, etcd):\n#   partition -> minority side refuses writes.\n#   User sees: errors/timeouts. Data: never diverges.\n#   Fits: money, inventory, anything double-spendable.\n\n# AP choice (e.g. Dynamo/Cassandra-style):\n#   partition -> both sides accept writes.\n#   User sees: always answers, maybe stale.\n#   Reconcile later: last-write-wins / version vectors.\n#   Fits: carts, feeds, telemetry, most analytics.\n\n# DE translation: warehouse freshness SLA = an explicit\n# eventual-consistency contract with consumers.",
+    "lang": "Design sketch · the choice, made explicit",
+    "walkthrough": [
+     "Partition tolerance isn't optional in real networks; CP vs AP is the actual decision.",
+     "Consistency here means linearizability — stronger than ACID's C; don't conflate them.",
+     "Tunable systems (Cassandra quorum) let you choose per operation: R + W > N for strong-ish reads.",
+     "Name the user-visible consequence during failure; that's the design answer."
+    ]
+   },
+   "explain": [
+    "CAP: Consistency (every read sees the latest write), Availability (every request gets a non-error response), Partition tolerance (system works despite network splits). Partitions happen, so the real choice is CP versus AP behavior during one. A CP system (traditional RDBMS cluster, ZooKeeper/etcd) refuses or blocks rather than serve stale/conflicting data. An AP system (Dynamo-style, Cassandra tuned for it) keeps answering and reconciles conflicts later — last-write-wins, vector clocks, CRDTs.",
+    "For data engineering, CAP shows up as: warehouse versus operational store choices, replication lag (eventual consistency — read-your-writes not guaranteed), and why 'the dashboard is behind the source' is a consistency statement. Most analytics is happily eventual: freshness SLAs instead of strong consistency. Money movement is not. The interview move is naming which side a design chooses and what the user-visible consequence is during a partition — not reciting the letters. Concept knowledge: discuss, don't claim distributed-systems builds."
+   ],
+   "group": "Streaming & system design",
+   "id": "concept-cap-consistency",
+   "inYourWork": false,
+   "mentalModel": "Two branch offices lose phone contact. Either both stop approving loans until contact returns (consistent, unavailable), or both keep approving and sort out double-approvals later (available, eventually consistent).",
+   "plain": "When a distributed system is partitioned by a network failure, it must choose: stay consistent (refuse some requests) or stay available (answer with possibly stale data). You can't have both during the partition.",
+   "probes": [
+    {
+     "a": "During a network partition, a distributed system chooses consistency — refuse rather than diverge — or availability — keep answering and reconcile later. In DE it bites as replication lag and freshness: analytics is usually eventually consistent with an explicit freshness SLA, while money-adjacent systems choose CP behavior. The design answer is naming the choice and its user-visible consequence during failure. I discuss this as design knowledge; my builds are warehouse/pipeline systems, not distributed stores.",
+     "q": "Explain CAP and where it bites in data engineering."
+    },
+    {
+     "a": "From the user's seat it's strongly consistent within the service — you don't see partial or stale reads of committed data; the provider absorbs partition handling internally. The CAP choice surfaces more in systems you operate yourself, like Kafka replication or a Dynamo-style store.",
+     "q": "Is Snowflake CP or AP?"
+    }
+   ],
+   "related": [
+    "concept-exactly-once",
+    "concept-queue-vs-log",
+    "concept-lambda-kappa"
+   ],
+   "sayIt": "CAP says partitions force a choice: consistency or availability during the split. Analytics usually chooses eventual consistency with a freshness SLA; money chooses consistency and refuses. Naming the choice and its failure consequence is the design skill.",
+   "title": "CAP theorem and consistency models",
+   "useWhen": [
+    "Choosing stores for operational data with failure behavior in mind.",
+    "Explaining replication lag / freshness SLAs as consistency contracts.",
+    "System-design interviews: state CP or AP per component, with consequences."
+   ]
+  }
+ ]
+}

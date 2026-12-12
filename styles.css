@@ -204,3 +204,14 @@ pre.tech-code {
 .bullet-text { display: block; margin-top: 6px; font-size: 15.5px; line-height: 1.55; }
 details.variants { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: var(--card); }
 details.variants summary { cursor: pointer; font-weight: 600; font-size: 14px; }
+
+/* Concepts */
+.concept-plain-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.concept-chips{border-top:1px solid var(--line);margin-top:16px;padding-top:4px}
+.concept-chips h4{text-transform:uppercase;font-size:13px;color:var(--accent)}
+.use-breaks{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media(max-width:600px){.use-breaks{grid-template-columns:1fr}}
+#concept-overlay{position:fixed;inset:0;background:var(--bg);z-index:50;overflow-y:auto;padding:18px}
+#concept-overlay .focus{max-width:900px;margin:0 auto}
+body.overlay-open{overflow:hidden}
+.linklike{border:none;background:none;padding:0;color:var(--accent);text-align:left}
