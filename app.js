@@ -8,8 +8,10 @@ var LS_KEY = "de-practice-v1";
 var LEVEL_LABEL = { 1: "Basics", 2: "Core", 3: "Top-tier" };
 var RATING_LABEL = { rough: "Rough", getting: "Getting there", solid: "Solid" };
 
-var LIBRARY = [];          // all exercises
+var LIBRARY = [];          // all exercises (231)
 var BY_ID = {};
+var RESUME = [];           // 14 resume bullets, separate from the 231 exercises
+var RESUME_BY_ID = {};
 var GEN = {};              // track -> { trackOpen, topicTalk, followUps }
 var COMMON = null;         // generator.json: anchorClose, conceptBoundary, framingTemplate, hintParagraphTemplate
 
@@ -36,6 +38,16 @@ function todayStr(d) {
   return d.getFullYear() + "-" + m + "-" + day;
 }
 function attempt(id) { return state.attempts[id] || null; }
+/* Rough spoken length at a measured interview pace (~135 wpm), as in the Muse version. */
+function spokenMinutes(sections) {
+  var words = (sections || []).reduce(function (acc, sec) { return acc.concat(sec.paragraphs || []); }, [])
+    .join(" ").split(/\s+/).filter(Boolean).length;
+  return Math.max(1, Math.round(words / 135));
+}
+function spokenSeconds(paragraphs) {
+  var words = (paragraphs || []).join(" ").split(/\s+/).filter(Boolean).length;
+  return Math.max(5, Math.round(words / 135 * 60 / 5) * 5);
+}
 
 /* ---------- helpers ---------- */
 function esc(s) {
@@ -114,8 +126,14 @@ function loadData() {
     if (!r.ok) throw new Error("data/generator.json");
     return r.json();
   }));
+  jobs.push(fetch("data/resume.json").then(function (r) {
+    if (!r.ok) throw new Error("data/resume.json");
+    return r.json();
+  }));
   return Promise.all(jobs).then(function (results) {
-    COMMON = results[results.length - 1];
+    COMMON = results[TRACK_FILES.length];
+    RESUME = results[TRACK_FILES.length + 1].bullets || [];
+    RESUME.forEach(function (b) { RESUME_BY_ID[b.id] = b; });
     results.slice(0, TRACK_FILES.length).forEach(function (d) {
       GEN[d.track] = d.generator || {};
       d.exercises.forEach(function (ex) {
@@ -139,6 +157,7 @@ function showView(name) {
   if (name === "log") renderLog();
   if (name === "today") renderToday();
   if (name === "library") renderLibrary();
+  if (name === "resume") renderResume();
 }
 document.querySelectorAll("#nav button").forEach(function (b) {
   b.addEventListener("click", function () { showView(b.dataset.view); });
@@ -163,7 +182,8 @@ function detailHTML(ex, mode) {
     + '<p>' + badges + '</p>'
     + (ex.track === "Stories" && ex.story ? '<p class="muted">' + esc(ex.track.toUpperCase()) + ' · ' + esc(ex.topic) + ' · ' + esc(LEVEL_LABEL[ex.level] || "") + ' · ~' + esc(ex.minutes) + ' min · tell this story: ' + esc(ex.story) + '</p>' : '')
     + '<p>' + esc(ex.prompt) + '</p>'
-    + (ex.track === "Stories" ? '<p>Tell it out loud first — about two minutes, Situation → Task → Action → Result. Then reveal the sample STAR answer and compare: same story, check your numbers and your ending.</p>' : '');
+    + (ex.track === "Stories" ? '<p>Tell it out loud first — about two minutes, Situation → Task → Action → Result. Then reveal the sample STAR answer and compare: same story, check your numbers and your ending. The reveal has three lengths — high-level (under a minute), standard, and really deep — plus the technical reference, the SQL/code behind the story, underneath.</p>' : '')
+    + (ex.highLevel && ex.track !== "Stories" ? '<p>This is your real work — answer it like you\'d say it in the room. The reveal has three lengths — high-level (under a minute), the standard script, and a really deep version written out in full — plus the technical reference: the actual queries/code visualized underneath.</p>' : '');
   if (ex.context) {
     h += '<h4>Schema / context</h4><pre class="context">' + esc(ex.context) + '</pre>';
   }
@@ -201,13 +221,75 @@ function detailHTML(ex, mode) {
   return h;
 }
 
-function scriptHTML(ex) {
+/* ---------- three-length reveal pieces (Stories, real-work, Resume) ---------- */
+function lengthToggleHTML(length, highLabel, standardLabel, longLabel) {
+  return '<div class="length-toggle" role="group" aria-label="Answer length">'
+    + [["high", highLabel], ["standard", standardLabel], ["long", longLabel]].map(function (pair) {
+        return '<button type="button" data-length="' + pair[0] + '" aria-pressed="' + (length === pair[0]) + '"'
+          + (length === pair[0] ? ' class="active"' : '') + '>' + esc(pair[1]) + '</button>';
+      }).join("")
+    + '</div>';
+}
+function highLevelHTML(paragraphs) {
+  return '<div class="high-level"><h4>Say this — then stop and let them probe</h4>'
+    + (paragraphs || []).map(function (para) { return '<p>' + esc(para) + '</p>'; }).join("") + '</div>';
+}
+function sectionsHTML(sections) {
+  return (sections || []).map(function (sec) {
+    return '<h4>' + esc(sec.heading.toUpperCase()) + '</h4>'
+      + (sec.paragraphs || []).map(function (para) { return '<p>' + esc(para) + '</p>'; }).join("")
+      + (sec.bullets && sec.bullets.length
+          ? '<ul>' + sec.bullets.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join("") + '</ul>' : '');
+  }).join("");
+}
+function techHTML(tech) {
+  if (!tech || !tech.length) return "";
+  return '<div class="tech-ref"><h4>Technical reference — what it actually looks like</h4>'
+    + '<p class="muted">The queries and code behind this, reconstructed as a reference pattern from the real work — read them, point at them while you explain, and adapt names to what you actually ran rather than claiming this exact code verbatim.</p>'
+    + tech.map(function (ref) {
+        return '<section class="tech-block"><h4 class="tech-title">' + esc(ref.title) + '</h4>'
+          + '<p class="tech-lang">' + esc(ref.lang) + '</p>'
+          + '<pre class="tech-code">' + esc(ref.code) + '</pre>'
+          + '<ul>' + (ref.explain || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("") + '</ul></section>';
+      }).join("") + '</div>';
+}
+function detailsHTML(details) {
+  if (!details) return "";
+  var groups = [
+    ["Numbers — say them exactly like this", details.numbers],
+    ["Names — fields, types, tools", details.names],
+    ["Steps — in this order", details.steps]
+  ];
+  return '<div class="detail-sheet"><h4>Memorize this — exact details</h4>'
+    + '<p class="detail-title">' + esc(details.title) + '</p>'
+    + '<p class="muted">Read it until it\'s internalized: the numbers, the names, the step order, and the exact answer when they probe for detail.</p>'
+    + groups.map(function (g) {
+        return '<h4>' + esc(g[0].toUpperCase()) + '</h4><ul>'
+          + (g[1] || []).map(function (item) { return '<li>' + esc(item) + '</li>'; }).join("") + '</ul>';
+      }).join("")
+    + '<h4>If they probe for detail — say this</h4>'
+    + (details.probes || []).map(function (probe) {
+        return '<p class="probe-q">“' + esc(probe.q) + '”</p><p>' + esc(probe.a) + '</p>';
+      }).join("") + '</div>';
+}
+
+function scriptHTML(ex, length) {
+  length = length || "standard";
   if (ex.track === "Stories" && ex.storySections) {
-    var sh = '<div class="script star"><h4>' + esc(("Sample answer — the full STAR story · " + (ex.story || "")).toUpperCase()) + '</h4>';
-    ex.storySections.forEach(function (sec) {
-      sh += '<h4>' + esc(sec.heading.toUpperCase()) + '</h4>'
-        + sec.paragraphs.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join("");
-    });
+    var sh = '<div class="script star"><h4>' + esc(("Sample answer — the full STAR story · " + (ex.story || "")).toUpperCase()) + '</h4>'
+      + lengthToggleHTML(length,
+          "High-level · ~" + spokenSeconds(ex.highLevel) + "s",
+          "Standard · ~" + spokenMinutes(ex.storySections) + " min",
+          "Really deep · ~" + spokenMinutes(ex.longSections) + " min")
+      + '<p class="muted">' + (length === "high"
+          ? "The elevator telling — under a minute, no detail unless they ask. Say it, then stop."
+          : length === "standard"
+            ? "The standard telling — about two minutes, Situation → Task → Action → Result."
+            : "The full telling for when they want depth — diagnosis, rejected alternatives, measurement, what came next. Same story, same numbers.") + '</p>'
+      + (length === "high" ? highLevelHTML(ex.highLevel)
+          : sectionsHTML(length === "standard" ? ex.storySections : ex.longSections))
+      + techHTML(ex.tech)
+      + detailsHTML(ex.details);
     if (ex.verify) sh += '<div class="callout"><b>Make it yours before you tell it</b> ' + esc(ex.verify) + '</div>';
     if (ex.alsoFits && ex.alsoFits.length) {
       sh += '<h4>Same story also answers</h4><div class="detail-actions">'
@@ -219,18 +301,35 @@ function scriptHTML(ex) {
   }
   var s = composeScript(ex);
   var fu = followUpsFor(ex);
-  var h = '<div class="script"><h4>Interview script — say it like this' + (s.bespoke ? ' <span class="muted">(from your real work)</span>' : '') + '</h4>'
-    + '<h4>Open with this</h4><blockquote>' + esc(s.open) + '</blockquote>'
-    + '<h4>Talk through it like this</h4>' + s.talk.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join("")
-    + '<h4>The answer</h4><pre class="solution">' + esc(ex.solution) + '</pre>'
-    + '<h4>Call these out unprompted</h4><ul>' + ex.checks.map(function (c) { return '<li>' + esc(sentence(c)) + '</li>'; }).join("") + '</ul>';
-  if (fu.length) {
-    h += '<h4>If they push</h4><ul>' + fu.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join("") + '</ul>';
+  var isRealWork = !!(ex.highLevel && ex.longSections);
+  var h = '<div class="script"><h4>Interview script — say it like this' + (s.bespoke ? ' <span class="muted">(from your real work)</span>' : '') + '</h4>';
+  if (isRealWork) {
+    h += lengthToggleHTML(length,
+        "High-level · ~" + spokenSeconds(ex.highLevel) + "s",
+        "Standard script",
+        "Really deep · ~" + spokenMinutes(ex.longSections) + " min")
+      + '<p class="muted">' + (length === "high"
+          ? "The elevator telling — under a minute, no detail unless they ask. Say it, then stop."
+          : length === "standard"
+            ? "The standard interview script, with the answer code in it."
+            : "The full telling written out — diagnosis, alternatives, measurement — with the queries visualized below.") + '</p>';
+    if (length === "high") h += highLevelHTML(ex.highLevel);
+    else if (length === "long") h += sectionsHTML(ex.longSections);
   }
-  if (ex.followUp) {
-    h += '<p class="muted">Interviewer follow-up from the prompt: ' + esc(ex.followUp) + '</p>';
+  if (!isRealWork || length === "standard") {
+    h += '<h4>Open with this</h4><blockquote>' + esc(s.open) + '</blockquote>'
+      + '<h4>Talk through it like this</h4>' + s.talk.map(function (para) { return '<p>' + esc(para) + '</p>'; }).join("")
+      + '<h4>The answer</h4><pre class="solution">' + esc(ex.solution) + '</pre>'
+      + '<h4>Call these out unprompted</h4><ul>' + ex.checks.map(function (c) { return '<li>' + esc(sentence(c)) + '</li>'; }).join("") + '</ul>';
+    if (fu.length) {
+      h += '<h4>If they push</h4><ul>' + fu.map(function (f) { return '<li>' + esc(f) + '</li>'; }).join("") + '</ul>';
+    }
+    if (ex.followUp) {
+      h += '<p class="muted">Interviewer follow-up from the prompt: ' + esc(ex.followUp) + '</p>';
+    }
+    if (s.close) h += '<h4>Close</h4><blockquote>' + esc(s.close) + '</blockquote>';
   }
-  if (s.close) h += '<h4>Close</h4><blockquote>' + esc(s.close) + '</blockquote>';
+  if (isRealWork) h += techHTML(ex.tech) + detailsHTML(ex.details);
   return h + '</div>';
 }
 
@@ -261,7 +360,7 @@ function bindDetail(container, ex, onRated, onOpen) {
     btn.addEventListener("click", function () {
       var box = container.querySelector('[data-script-box="' + ex.id + '"]');
       var show = box.style.display === "none";
-      if (show && !box.innerHTML) box.innerHTML = scriptHTML(ex);
+      if (show && !box.innerHTML) box.innerHTML = scriptHTML(ex, container._length || "standard");
       box.style.display = show ? "" : "none";
       btn.textContent = ex.track === "Stories"
         ? (show ? "Hide sample STAR answer" : "Reveal sample STAR answer")
@@ -281,14 +380,25 @@ function bindDetail(container, ex, onRated, onOpen) {
   if (!container.dataset.sameStoryBound) {
     container.dataset.sameStoryBound = "1";
     container.addEventListener("click", function (ev) {
-      var btn = ev.target.closest ? ev.target.closest("[data-same-story]") : null;
+      if (!ev.target.closest) return;
+      var lenBtn = ev.target.closest("[data-length]");
+      if (lenBtn && container._detailEx) {
+        container._length = lenBtn.dataset.length;
+        var box = container.querySelector('[data-script-box="' + container._detailEx.id + '"]');
+        if (box) box.innerHTML = scriptHTML(container._detailEx, container._length);
+        return;
+      }
+      var btn = ev.target.closest("[data-same-story]");
       if (!btn) return;
       var targetId = btn.dataset.sameStory;
       if (!BY_ID[targetId]) return;
+      container._length = "standard";
       if (container._onOpenExercise) container._onOpenExercise(targetId);
       else { showView("library"); openLibDetail(targetId); }
     });
   }
+  container._detailEx = ex;
+  container._length = "standard";
   container._onOpenExercise = onOpen || null;
   container.querySelectorAll("[data-rate]").forEach(function (btn) {
     btn.addEventListener("click", function () {
@@ -356,6 +466,14 @@ function getTodayPlan() {
   return ids;
 }
 function renderToday() {
+  var resumeEl = document.getElementById("today-resume");
+  if (resumeEl && RESUME.length) {
+    var solidBullets = RESUME.filter(function (b) { var a = attempt(b.id); return a && a.rating === "solid"; }).length;
+    var nextBullet = RESUME.filter(function (b) { var a = attempt(b.id); return !a || a.rating !== "solid"; })[0];
+    resumeEl.innerHTML = '<span class="resume-entry-kicker">Resume deep-dive · ' + solidBullets + '/' + RESUME.length + ' bullets solid</span>'
+      + '<span class="resume-entry-title">Every bullet on the resume, with the full story, the code, and the hardest probes behind it.</span>'
+      + '<span class="muted">' + (nextBullet ? "Next to drill: " + esc(nextBullet.title) + " →" : "All bullets solid. Re-drill one to keep it sharp →") + '</span>';
+  }
   document.getElementById("today-date").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   var ids = getTodayPlan();
   var totalMin = ids.reduce(function (s, id) { return s + (BY_ID[id] ? BY_ID[id].minutes : 0); }, 0);
@@ -484,7 +602,7 @@ function renderLibrary() {
     if (libState.level && ex.level !== libState.level) return false;
     if (libState.topTier && ex.level !== 3) return false;
     if (q) {
-      var hay = (ex.title + " " + ex.topic + " " + ex.prompt + " " + (ex.story || "") + " " + (ex.solution || "") + " " + ex.tags.join(" ")).toLowerCase();
+      var hay = (ex.title + " " + ex.topic + " " + ex.prompt + " " + (ex.story || "") + " " + (ex.solution || "") + " " + (ex.highLevel || []).join(" ") + " " + ex.tags.join(" ")).toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
@@ -601,9 +719,13 @@ function renderLog() {
   if (!days[todayStr(d)]) d.setDate(d.getDate() - 1); // allow today not done yet
   while (days[todayStr(d)]) { streak++; d.setDate(d.getDate() - 1); }
   var totalDays = Object.keys(days).length;
+  var exerciseAttempted = Object.keys(attempts).filter(function (id) { return BY_ID[id]; }).length;
+  var resumeSolid = RESUME.filter(function (b) { return attempts[b.id] && attempts[b.id].rating === "solid"; }).length;
+  var resumeDrilled = RESUME.filter(function (b) { return attempts[b.id] && attempts[b.id].rating; }).length;
   document.getElementById("log-streak").innerHTML =
     '<p><b>' + streak + '-day streak</b> · ' + totalDays + ' day' + (totalDays === 1 ? '' : 's') + ' practiced · '
-    + Object.keys(attempts).length + ' exercises attempted of ' + LIBRARY.length + '.</p>';
+    + exerciseAttempted + ' exercises attempted of ' + LIBRARY.length + '.</p>'
+    + '<p class="muted">Resume bullets: ' + resumeSolid + '/' + RESUME.length + ' solid · ' + resumeDrilled + ' drilled.</p>';
 
   var weak = Object.keys(attempts).filter(function (id) {
     return attempts[id].rating === "rough" || attempts[id].rating === "getting";
@@ -623,7 +745,9 @@ function renderLog() {
   });
 
   var cov = document.getElementById("log-coverage");
-  cov.innerHTML = '<div class="coverage">' + TRACK_ORDER.map(function (t) {
+  cov.innerHTML = '<div class="coverage">' + '<div class="cov"><b>Resume bullets</b>'
+    + resumeDrilled + ' / ' + RESUME.length + ' drilled<br>' + resumeSolid + ' Solid</div>'
+    + TRACK_ORDER.map(function (t) {
     var list = LIBRARY.filter(function (e) { return e.track === t; });
     var done = list.filter(function (e) { return attempts[e.id]; }).length;
     var solid = list.filter(function (e) { return attempts[e.id] && attempts[e.id].rating === "solid"; }).length;
@@ -640,10 +764,214 @@ function renderLog() {
   hist.innerHTML = rows.length
     ? '<table><tr><th>Date</th><th>Exercise</th><th>Rating</th><th>Note</th></tr>' + rows.map(function (r) {
         var ex = BY_ID[r.id];
-        return '<tr><td>' + esc(r.a.date || "") + '</td><td>' + (ex ? esc(ex.title) : esc(r.id)) + '</td><td>'
+        var bullet = RESUME_BY_ID[r.id];
+        var title = ex ? ex.title : (bullet ? "Resume: " + bullet.title : r.id);
+        return '<tr><td>' + esc(r.a.date || "") + '</td><td>' + esc(title) + '</td><td>'
           + (r.a.rating ? esc(RATING_LABEL[r.a.rating]) : "—") + '</td><td>' + esc(r.a.note || "") + '</td></tr>';
       }).join("") + '</table>'
     : '<p class="muted">No attempts yet. Rate an exercise after working it and it lands here.</p>';
+}
+
+
+/* ---------- Resume deep-dive ---------- */
+var resumeFilter = "all";
+var resumeOpenId = null;
+var resumeLength = "standard";
+var resumeRevealed = false;
+
+function resumeProgress(id) { return attempt(id) || {}; }
+function renderResume() {
+  var listEl = document.getElementById("resume-list");
+  var detailEl = document.getElementById("resume-detail");
+  if (!listEl) return;
+  if (resumeOpenId && RESUME_BY_ID[resumeOpenId]) {
+    listEl.style.display = "none";
+    detailEl.style.display = "";
+    renderResumeDetail(RESUME_BY_ID[resumeOpenId]);
+    return;
+  }
+  detailEl.style.display = "none";
+  listEl.style.display = "";
+  var solidCount = RESUME.filter(function (b) { return resumeProgress(b.id).rating === "solid"; }).length;
+  var verifyCount = RESUME.filter(function (b) { return b.readiness === "verify"; }).length;
+  var visible = RESUME.filter(function (b) {
+    if (resumeFilter === "work") return resumeProgress(b.id).rating !== "solid";
+    if (resumeFilter === "verify") return b.readiness === "verify";
+    return true;
+  });
+  var roles = [];
+  visible.forEach(function (b) { if (roles.indexOf(b.role) === -1) roles.push(b.role); });
+  var h = '<h2>Resume deep-dive</h2>'
+    + '<p class="muted">Every bullet across all three resume versions — ' + RESUME.length + ' unique bullets, separate from the 231 exercises. Open one and you get the bullet verbatim, the story at three lengths — high-level (under a minute), standard, really deep — the technical reference, the memorize-this sheet, and the hardest probes an interviewer can make on it. Say it out loud, then rate it. Bullets marked <strong>needs your specifics</strong> have bracketed slots only you can fill — fill them before claiming those numbers.</p>'
+    + '<p class="muted">' + solidCount + ' / ' + RESUME.length + ' bullets solid · ' + verifyCount + ' need your specifics · '
+    + Math.round((solidCount / RESUME.length) * 100) + '%</p>'
+    + '<div class="progress" role="progressbar" aria-valuenow="' + solidCount + '" aria-valuemin="0" aria-valuemax="' + RESUME.length + '" aria-label="' + solidCount + ' of ' + RESUME.length + ' resume bullets solid"><div style="width:' + (solidCount / RESUME.length * 100) + '%"></div></div>'
+    + '<button type="button" class="drill-card" id="resume-drill"><span class="resume-entry-kicker">Random bullet drill</span>'
+    + '<span class="resume-entry-title">“Walk me through this bullet.”</span>'
+    + '<span class="muted">Weighted toward rough and never-tried bullets. Read the bullet, say the story out loud before you scroll to the reveal.</span>'
+    + '<span class="drill-cta">Drill one →</span></button>'
+    + '<div class="controls" role="group" aria-label="Filter resume bullets">'
+    + [["all", "All bullets"], ["work", "Not solid yet"], ["verify", "Needs specifics"]].map(function (pair) {
+        return '<button type="button" class="chip' + (resumeFilter === pair[0] ? " active" : "") + '" data-resume-filter="' + pair[0] + '" aria-pressed="' + (resumeFilter === pair[0]) + '">' + pair[1] + '</button>';
+      }).join("") + '</div>';
+  if (!visible.length) {
+    h += '<p class="muted">Nothing here — every bullet is solid. Drill one at random to keep it sharp.</p>';
+  }
+  roles.forEach(function (role) {
+    h += '<h3>' + esc(role) + '</h3><div class="resume-list">';
+    visible.filter(function (b) { return b.role === role; }).forEach(function (b) {
+      var a = resumeProgress(b.id);
+      h += '<button type="button" class="resume-card" data-resume-open="' + esc(b.id) + '">'
+        + '<span class="resume-card-title">' + esc(b.title) + '</span>'
+        + '<span class="resume-card-bullet">“' + esc(b.bullet) + '”</span>'
+        + '<span class="resume-card-meta">'
+        + (b.readiness === "deep"
+            ? '<span class="ready">ready to deep-dive</span>'
+            : '<span class="needs">needs your specifics</span>')
+        + ' · ' + esc(b.appearsIn)
+        + (a.rating ? ' · <span class="badge ' + a.rating + '">' + esc(RATING_LABEL[a.rating]) + '</span>' : '')
+        + '</span></button>';
+    });
+    h += '</div>';
+  });
+  listEl.innerHTML = h;
+  listEl.querySelectorAll("[data-resume-filter]").forEach(function (btn) {
+    btn.addEventListener("click", function () { resumeFilter = btn.dataset.resumeFilter; renderResume(); });
+  });
+  listEl.querySelectorAll("[data-resume-open]").forEach(function (btn) {
+    btn.addEventListener("click", function () { openResumeDetail(btn.dataset.resumeOpen); });
+  });
+  var drill = document.getElementById("resume-drill");
+  if (drill) drill.addEventListener("click", drillRandomBullet);
+}
+function drillRandomBullet() {
+  var pool = RESUME.filter(function (b) { return resumeProgress(b.id).rating !== "solid"; });
+  var pickFrom = pool.length ? pool : RESUME;
+  var weighted = [];
+  pickFrom.forEach(function (b) {
+    var r = resumeProgress(b.id).rating;
+    var w = r === "rough" ? 4 : r === "getting" ? 3 : r === "solid" ? 1 : 2;
+    for (var i = 0; i < w; i++) weighted.push(b);
+  });
+  var pick = weighted[Math.floor(Math.random() * weighted.length)];
+  if (pick) openResumeDetail(pick.id);
+}
+function openResumeDetail(id) {
+  resumeOpenId = id;
+  resumeLength = "standard";
+  resumeRevealed = false;
+  renderResume();
+  document.getElementById("view-resume").scrollIntoView({ behavior: "smooth", block: "start" });
+}
+function resumeRevealHTML(b) {
+  return lengthToggleHTML(resumeLength,
+      "High-level · ~" + spokenSeconds(b.highLevel) + "s",
+      "Standard · ~" + spokenMinutes(b.standard) + " min",
+      "Really deep · ~" + spokenMinutes(b.long) + " min")
+    + '<p class="muted">' + (resumeLength === "high"
+        ? "The elevator telling — under a minute, no detail unless they ask. Say it, then stop."
+        : resumeLength === "standard"
+          ? "The two-minute telling. Stop there and let them probe."
+          : "The full-depth telling: diagnosis, alternatives, measurement, failure modes.") + '</p>'
+    + (resumeLength === "high" ? highLevelHTML(b.highLevel)
+        : sectionsHTML(resumeLength === "standard" ? b.standard : b.long))
+    + techHTML(b.tech)
+    + detailsHTML(b.details)
+    + '<div class="danger"><h4>Hardest probes on this bullet</h4>'
+    + (b.danger || []).map(function (d) {
+        return '<p class="probe-q">“' + esc(d.q) + '”</p><p>' + esc(d.a) + '</p>';
+      }).join("") + '</div>'
+    + '<h4>Drill the same material</h4><div class="detail-actions">'
+    + (b.related || []).map(function (r) {
+        return '<button type="button" data-related="' + esc(r.id) + '">' + esc(r.label) + ' →</button>';
+      }).join("") + '</div>';
+}
+function renderResumeDetail(b) {
+  var el = document.getElementById("resume-detail");
+  var a = resumeProgress(b.id);
+  var h = '<div class="focus">'
+    + '<button type="button" id="resume-back">← Resume bullets</button>'
+    + '<p class="muted">' + esc(b.role) + ' · ' + esc(b.appearsIn) + '</p>'
+    + '<h3>' + esc(b.title) + '</h3>'
+    + '<p>' + (b.readiness === "deep"
+        ? '<span class="ready">READY TO DEEP-DIVE</span>'
+        : '<span class="needs">NEEDS YOUR SPECIFICS — FILL THE BRACKETED SLOTS</span>')
+    + (a.rating ? ' <span class="badge ' + a.rating + '">' + esc(RATING_LABEL[a.rating]) + (a.date ? " · " + esc(a.date) : "") + '</span>' : '')
+    + '</p>'
+    + '<blockquote class="bullet-quote"><span class="resume-entry-kicker">The bullet, verbatim — “Walk me through this”</span>'
+    + '<span class="bullet-text">“' + esc(b.bullet) + '”</span></blockquote>';
+  if (b.variants && b.variants.length) {
+    h += '<details class="variants"><summary>Other resume wordings of this bullet</summary><ul>'
+      + b.variants.map(function (v) { return '<li>' + esc(v) + '</li>'; }).join("") + '</ul></details>';
+  }
+  if (b.verify) h += '<div class="callout"><strong>Before you claim it:</strong> ' + esc(b.verify) + '</div>';
+  if (!resumeRevealed) {
+    h += '<div class="detail-actions"><button type="button" class="primary" id="resume-reveal">I said it out loud — reveal the deep-dive</button></div>';
+  } else {
+    h += '<div id="resume-reveal-box">' + resumeRevealHTML(b) + '</div>';
+  }
+  h += '<h4>How did that go?</h4><div class="rate-row" role="group" aria-label="Rate this bullet drill">'
+    + ["rough", "getting", "solid"].map(function (r) {
+        return '<button type="button" data-resume-rate="' + r + '"' + (a.rating === r ? ' class="rated-' + r + '"' : "") + '>' + RATING_LABEL[r] + '</button>';
+      }).join("") + '</div>'
+    + '<p id="resume-logged" class="muted" role="status"></p>'
+    + '<h4>Your specifics — baselines, names, examples to fill the slots</h4>'
+    + '<textarea class="pnote" id="resume-specifics" placeholder="The exact baseline, source name, or example only you know…">' + esc(a.note || "") + '</textarea>'
+    + '<div class="detail-actions"><button type="button" class="primary" id="resume-save-specifics">Save specifics</button>'
+    + '<span class="muted" id="resume-specifics-status"></span></div>'
+    + '</div>';
+  el.innerHTML = h;
+  document.getElementById("resume-back").addEventListener("click", function () {
+    resumeOpenId = null;
+    renderResume();
+  });
+  var revealBtn = document.getElementById("resume-reveal");
+  if (revealBtn) revealBtn.addEventListener("click", function () {
+    resumeRevealed = true;
+    renderResumeDetail(b);
+  });
+  el.querySelectorAll("[data-length]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      resumeLength = btn.dataset.length;
+      document.getElementById("resume-reveal-box").innerHTML = resumeRevealHTML(b);
+      bindResumeReveal(b);
+    });
+  });
+  bindResumeReveal(b);
+  el.querySelectorAll("[data-resume-rate]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var att = state.attempts[b.id] = state.attempts[b.id] || {};
+      att.rating = btn.dataset.resumeRate;
+      att.date = todayStr();
+      saveState();
+      el.querySelectorAll("[data-resume-rate]").forEach(function (x) {
+        x.className = x.dataset.resumeRate === att.rating ? "rated-" + att.rating : "";
+      });
+      document.getElementById("resume-logged").textContent = "Logged as " + RATING_LABEL[att.rating] + ".";
+    });
+  });
+  document.getElementById("resume-save-specifics").addEventListener("click", function () {
+    var att = state.attempts[b.id] = state.attempts[b.id] || {};
+    att.note = document.getElementById("resume-specifics").value;
+    saveState();
+    document.getElementById("resume-specifics-status").textContent = "Saved in this browser.";
+  });
+}
+function bindResumeReveal(b) {
+  var el = document.getElementById("resume-detail");
+  el.querySelectorAll("[data-length]").forEach(function (btn) {
+    btn.onclick = function () {
+      resumeLength = btn.dataset.length;
+      document.getElementById("resume-reveal-box").innerHTML = resumeRevealHTML(b);
+      bindResumeReveal(b);
+    };
+  });
+  el.querySelectorAll("[data-related]").forEach(function (btn) {
+    btn.onclick = function () {
+      showView("library");
+      openLibDetail(btn.dataset.related);
+    };
+  });
 }
 
 /* ---------- wire up controls ---------- */
@@ -677,6 +1005,8 @@ document.getElementById("today-reroll").addEventListener("click", function () {
   renderToday();
 });
 document.getElementById("today-start").addEventListener("click", startTodayRun);
+var todayResumeBtn = document.getElementById("today-resume");
+if (todayResumeBtn) todayResumeBtn.addEventListener("click", function () { resumeOpenId = null; showView("resume"); });
 document.getElementById("today-prev").addEventListener("click", function () { advanceTodayRun(-1); });
 document.getElementById("today-quit").addEventListener("click", finishTodayRun);
 document.getElementById("today-again").addEventListener("click", renderToday);
@@ -702,6 +1032,7 @@ loadData().then(function () {
   initSession();
   renderToday();
   renderLibrary();
+  renderResume();
 }).catch(function (err) {
   document.getElementById("loading").style.display = "none";
   document.getElementById("load-error").style.display = "";

@@ -10,10 +10,11 @@
 <body>
 <header>
   <h1>DE Practice Tool</h1>
-  <p>231 data engineering interview exercises — SQL, Python, Spark &amp; Pipelines, Modeling, System Design, Stories, DSA. Self-grading only; no code runs here. Practice data stays in this browser.</p>
+  <p>231 data engineering interview exercises — SQL, Python, Spark &amp; Pipelines, Modeling, System Design, Stories, DSA — plus a Resume deep-dive tab with 14 bullets (separate from the 231). Self-grading only; no code runs here. Practice data stays in this browser.</p>
   <nav id="nav">
     <button data-view="today" class="active">Today</button>
     <button data-view="library">Library</button>
+    <button data-view="resume">Resume</button>
     <button data-view="session">Random Session</button>
     <button data-view="log">Log</button>
   </nav>
@@ -29,6 +30,7 @@
   <section id="view-today" class="view">
     <h2>Today <span class="muted" id="today-date"></span></h2>
     <p class="muted">Your daily plan: SQL warm-up, then Python / Spark, then modeling &amp; design, then a story. Weak spots come first; exercises rated Solid graduate out of the matched plan. Tap an item to open it.</p>
+    <button type="button" id="today-resume" class="resume-entry"></button>
     <div id="today-setup">
       <div class="controls">
         <label for="today-size">Session size</label>
@@ -88,6 +90,12 @@
     <div id="lib-detail" style="display:none"></div>
   </section>
 
+  <!-- Resume deep-dive -->
+  <section id="view-resume" class="view">
+    <div id="resume-list"></div>
+    <div id="resume-detail" style="display:none"></div>
+  </section>
+
   <!-- Random session -->
   <section id="view-session" class="view">
     <h2>Random Session</h2>
@@ -136,7 +144,7 @@
 </main>
 
 <footer>
-  Static backup of the Muse-hosted DE Practice Tool. 231 exercises, 93 Top-tier (level 3).
+  Static backup of the Muse-hosted DE Practice Tool. 231 exercises, 93 Top-tier (level 3), plus 14 resume bullets in the Resume tab (separate from the 231).
   Top-tier here means difficulty level 3 — not the literal "top-tier" tag, which only 56 exercises carry.
   Self-grading only: this copy never runs code. To add exercises, add an entry to the matching
   <code>data/*.json</code> file — no build step.

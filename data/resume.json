@@ -1,0 +1,2099 @@
+{
+ "bullets": [
+  {
+   "id": "resume-ingestion",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "End-to-end ingestion: APIs, SFTP, vendor files → Snowflake",
+   "bullet": "Built end to end pipelines ingesting data from APIs, SFTP and vendor sources in JSON, Parquet and XML into Snowflake, including healthcare claims and encounter data.",
+   "variants": [
+    "Snowflake version: “Built Snowflake ingestion pipelines from APIs, SFTP and other sources in JSON, Parquet and XML, including healthcare claims and encounter data. (Python, SQL, Snowflake, S3)”"
+   ],
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "Name the actual API sources and which vendor feeds were XML vs Parquet before the interview — the mechanism below is solid, the source names are yours to fill.",
+   "highLevel": [
+    "“I built end-to-end ingestion into Snowflake from APIs, SFTP drops, and vendor files — JSON, Parquet, XML — including healthcare claims growing from about 80 to 250 GB a day. Same pattern every source: land raw untouched for replay, parse and type once in staging, idempotent loads via keyed merges or partition reloads, never blind appends, and counts at every stage so a short file shows up as a count break. That design is also what took the key claims query from sixty minutes to about fifteen.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“The ingestion layer I built fed Snowflake from three kinds of sources: APIs we pulled from, SFTP drops from vendors, and vendor files in whatever format they sent — JSON, Parquet, and XML all showed up. The biggest feed was healthcare claims and encounter data, which arrived as nested JSON and grew from about 80 to 250 GB a day while I was on it.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My job was end to end: land the data faithfully, get it into Snowflake in a shape downstream could actually query, and make reruns safe — because in production, every pipeline eventually reruns, and a rerun that duplicates data is worse than the failure that caused it.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“The pattern was the same regardless of source. Land raw first, untouched, so there's always a faithful copy to replay from. Then a staging step that parses and types it once — for claims, that meant extracting the VARIANT JSON into typed columns in dbt staging. Loads were idempotent: keyed merges or partition-scoped reloads, never blind appends. And counts at every stage — files landed, rows loaded, rows staged — so a short file or a silent drop showed up as a count break, not as a downstream surprise.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“That pattern carried the claims feed through a 3x volume increase, and the staging extraction is what took the key claims query from roughly sixty minutes to about fifteen. The ingestion design and the query performance were the same decision: parse once at the boundary, not in every query.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "The three source shapes, and why each is its own problem",
+     "paragraphs": [
+      "“Let me break this bullet down by source type, because each one fails differently. APIs fail with pagination, rate limits, and partial responses — you have to track where you are in the pull and be able to resume without duplicating. SFTP fails with completeness: a file appearing in the directory is not the same as a file finished uploading, so you need a completeness signal — a manifest, a record count in the filename or a trailer, a size-stable check — before you touch it. Vendor files fail with format drift: a column renamed, a field that used to be a number arriving as a string, an XML element that suddenly repeats.”",
+      "“The formats matter too. Parquet is the easy citizen: typed, columnar, schema embedded. JSON lands in Snowflake as VARIANT, which is a fine landing format and a terrible query format — that distinction drove the biggest performance win on my resume. XML is the awkward one: hierarchical like JSON but with attributes and repeated elements, so the flattening rules have to be explicit — which element is the row, which repeated element becomes child rows, what happens to attributes versus element text.”"
+     ]
+    },
+    {
+     "heading": "Land raw, then parse once at the boundary",
+     "paragraphs": [
+      "“The architecture rule underneath all of it: land raw first, exactly as received, in S3 or a Snowflake stage, and never transform during landing. Raw is your replay button. If staging logic has a bug, or a vendor resends a corrected file, you reprocess from raw instead of begging the source to resend history. Every transformation after that is reproducible from the landed copy.”",
+      "“Then staging parses once. For claims, the raw shape was nested JSON in a VARIANT column — encounter inside the claim, provider and patient inside the encounter, a services array on the side. Staging extracted claim_id, encounter_id, encounter_date, provider_id, patient_id, status into typed columns with real casts, and flattened services into its own model, one row per service line, amount as NUMBER(10,2). Downstream never touched the JSON again. One governed definition per field, in one place.”",
+      "“The sharp edge I guarded explicitly: a missing field in JSON extracts as NULL in Snowflake, not an error. If a vendor renames a field, extraction doesn't fail — it silently produces NULLs and every downstream number quietly changes. So staging carries not_null and unique tests on the keys. A source rename has to fail loudly at staging, not zero out a column in a mart.”"
+     ]
+    },
+    {
+     "heading": "Idempotency and counts: the rerun contract",
+     "paragraphs": [
+      "“Every load was safe to rerun. The mechanisms vary by source — merge on the natural key for change feeds, delete-and-reload scoped to the file's partition or load date for full files, dedupe keeping the latest per key when a batch contains the same record twice — but the contract is one sentence: running it twice produces the same table as running it once. That's what makes retries, backfills, and 2 a.m. reruns boring instead of dangerous.”",
+      "“And counts at every stage. Files expected versus files landed. Rows in the file versus rows loaded versus rows staged. Legitimate differences — filtered rows, deduped rows, late rows — are accounted for by name, so when a count breaks, it unambiguously means bug. The count discipline is the same one in my delivery pipelines; ingestion is just where it starts.”"
+     ]
+    },
+    {
+     "heading": "Scale proof and what I'd add next",
+     "paragraphs": [
+      "“The scale proof is the claims feed: about 80 to 250 GB a day through this pattern, and the key query going from roughly sixty minutes to about fifteen because parsing moved to the boundary. Ingestion design is query performance design, just earlier.”",
+      "“What I'd add as it grows: schema contracts enforced at landing so format drift fails at the door with the vendor's name on it, freshness SLAs per source with alerting on the source rather than the mart, and cost tracked per feed — because 'which vendor feed costs us the most to land' is a question somebody eventually asks, and it's better to already know.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Landing pattern: stage → raw table → typed staging",
+     "lang": "Snowflake SQL · COPY INTO",
+     "code": "-- 1. Land raw, untouched. One row per record as received,\n--    plus lineage columns you add yourself.\ncreate table if not exists raw_claims (\n    payload      variant,\n    source_file  varchar,\n    loaded_at    timestamp_tz default current_timestamp()\n);\n\ncopy into raw_claims (payload, source_file)\nfrom (\n    select $1, metadata$filename\n    from @claims_stage\n)\nfile_format = (type = json)\non_error = 'abort_statement';   -- fail the load, don't half-land\n\n-- 2. Parse once in staging (dbt model): typed columns,\n--    plain names. Downstream never sees the JSON.\nselect\n    payload:claim_id::string               as claim_id,\n    payload:encounter:encounter_id::string as encounter_id,\n    payload:encounter:date::date           as encounter_date,\n    payload:encounter:provider:id::string  as provider_id,\n    payload:encounter:patient:id::string   as patient_id,\n    payload:status::string                 as status\nfrom raw_claims",
+     "explain": [
+      "Point at on_error: aborting the statement is the completeness contract — a half-landed file is worse than a failed load, because downstream can't tell the difference.",
+      "metadata$filename is lineage for free: every raw row knows which file it came from, which is what makes partition-scoped reloads and vendor disputes answerable.",
+      "The staging select is the extract-once move from the claims story — same code, seen from the ingestion side."
+     ]
+    },
+    {
+     "title": "SFTP completeness + idempotent reload, in Python shape",
+     "lang": "Python · ingestion skeleton",
+     "code": "def ingest_file(path, manifest):\n    # Completeness first: never ingest a file still uploading.\n    # Signal = manifest/trailer count, or size stable across polls.\n    expected = manifest.record_count(path)\n    rows = read_rows(path)\n    assert len(rows) == expected, f\"{path}: {len(rows)} != {expected}\"\n\n    # Idempotent: reload is scoped to this file's partition.\n    # Running twice = running once.\n    execute(\"delete from staging where source_file = %s\", path)\n    bulk_insert(\"staging\", rows, source_file=path)\n\n    # Counts out, so the gate downstream has numbers to check.\n    log_counts(file=path, landed=len(rows), staged=count_staged(path))",
+     "explain": [
+      "The assert is the whole SFTP lesson: appearance is not completeness. Name your actual signal — manifest, trailer, size-stable — when they probe.",
+      "Delete-scoped-to-source_file plus insert is the simplest idempotent reload; merge-on-key is the version for change feeds. Know which one each of your feeds used."
+     ]
+    },
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Ingestion — exact details",
+    "numbers": [
+     "Claims feed: about 80 → 250 GB/day; key query roughly 60 → about 15 minutes after extract-once staging.",
+     "Three source types: APIs, SFTP, vendor files. Three formats: JSON, Parquet, XML."
+    ],
+    "names": [
+     "VARIANT, COPY INTO, stage, metadata$filename, on_error = abort_statement",
+     "dbt staging, not_null / unique tests on keys",
+     "Idempotent reload: merge on key, or delete-and-reload scoped to source_file / partition"
+    ],
+    "steps": [
+     "Land raw untouched, with source_file + loaded_at lineage.",
+     "Check completeness before ingesting (manifest / trailer / size-stable).",
+     "Parse once in staging into typed columns; flatten arrays to their own grain.",
+     "Guard silent NULLs with not_null tests on keys.",
+     "Count at every stage; legitimate differences accounted for by name."
+    ],
+    "probes": [
+     {
+      "q": "How do you know an SFTP file is complete?",
+      "a": "“Appearance isn't completeness — a file can be visible while it's still uploading. You need a signal: a manifest or trailer with a record count you verify against, or polling until the size is stable. Then the count check is asserted before anything downstream sees the data.” [Name the signal your feeds actually used.]"
+     },
+     {
+      "q": "What happens when a vendor changes the format?",
+      "a": "“Two defenses. Raw landing means the original bytes are preserved, so a format change is replayable once staging is fixed. And staging tests fail loudly — a renamed JSON field extracts as NULL, so not_null on the keys turns a silent zero-out into a failed build with the field's name on it.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Which APIs, specifically? What did they return?",
+     "a": "Fill this before the interview: [API names, auth style, pagination style, volume]. The mechanism answer (resume-safe pulls, rate-limit backoff, raw landing) is ready; the names are the credibility. Don't bluff a name you can't describe."
+    },
+    {
+     "q": "Exactly-once ingestion — do you claim it?",
+     "a": "“No — I claim idempotent processing, which is the achievable version. Sources deliver at-least-once; merges on the natural key and partition-scoped reloads make redelivery a no-op. Exactly-once end to end is a property you engineer at the sink, not one the source gives you.”"
+    },
+    {
+     "q": "Why keep raw at all? Storage costs money.",
+     "a": "“Raw is the replay button: bug in staging, vendor resend, new field needed historically — all reprocessable without the source. The cost argument runs the other way for JSON: raw VARIANT is cheap to store; re-parsing it in every query is what's expensive. Retention can tier down; correctness can't be re-bought.”"
+    }
+   ],
+   "related": [
+    {
+     "id": "sql-variant-extract",
+     "label": "Extract VARIANT once in staging"
+    },
+    {
+     "id": "pipe-schema-evolution",
+     "label": "Schema evolution in pipelines"
+    },
+    {
+     "id": "design-idempotency-keys",
+     "label": "Idempotency keys"
+    },
+    {
+     "id": "sql-cdc-merge",
+     "label": "CDC merge pattern"
+    }
+   ]
+  },
+  {
+   "id": "resume-claims-perf",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Claims transformation 60 → 15 min at 80 → 250 GB/day",
+   "bullet": "Cut a Snowflake transformation for healthcare claims from 60 minutes to 15 minutes as volume grew from 80 GB/day to 250 GB/day, by extracting common JSON fields into a structured staging table and pushing filters earlier.",
+   "variants": [
+    "Snowflake version adds: “Used the query profile to find repeated JSON parsing and unnecessary joins, extracted common fields into a structured staging table and pushed filters earlier.”"
+   ],
+   "appearsIn": "All three resumes",
+   "readiness": "deep",
+   "highLevel": [
+    "“Claims landed in Snowflake as nested JSON in a VARIANT column, and every query re-parsed it for the same fields. As volume grew from 80 to 250 GB a day, the key transformation hit roughly sixty minutes — parse-per-row, per query, and no partition pruning on a path inside a blob. I extracted the common fields once into typed dbt staging, flattened services to one row per line, and pushed filters onto real columns. Sixty minutes to about fifteen, at triple the volume, every consumer faster at once.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“Healthcare claims landed in Snowflake as nested JSON in a VARIANT column — encounter inside the claim, provider and patient inside the encounter, a services array on the side. Every downstream query re-parsed that JSON to reach the same fields. As volume grew from about 80 to 250 GB a day, the key transformation degraded to roughly sixty minutes.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“I owned the fix, and the first job was diagnosis, not optimization. The query profile showed the cost: repeated JSON parsing per row, per query, plus joins that didn't need to be there. And a path expression inside a blob can't prune partitions — there's no min/max metadata for a field buried in JSON — so every query scanned and parsed far more than it needed.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“The fix was to move parsing to the boundary. In dbt staging, extract the common fields once into typed columns — claim_id, encounter_id, encounter_date, provider_id, patient_id, status — flatten services to one row per service line with amount as NUMBER(10,2), and push filters onto real columns where pruning works. Intermediates stayed ephemeral or views; marts were tables and dynamic tables. And not_null tests on the keys, because a missing JSON field extracts as NULL instead of erroring, and a source rename must fail loudly, not silently zero a column.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Roughly sixty minutes down to about fifteen, at triple the volume — and every consumer got faster at once, including queries nobody individually optimized, because the shared cause was fixed. VARIANT is a landing format, not a query format. Parse at the boundary, once.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“This is the bullet I'd pick to go deep on, because I can defend every layer: the diagnosis from the query profile, the alternatives I rejected, the staging design, how I measured, and what I'd do at the next 5x. Numbers are approximate and I'll say so — about 80 to 250 GB a day, roughly sixty minutes to about fifteen.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column. The structure was genuinely nested: the encounter inside the claim, provider and patient inside the encounter, and a services array hanging off the side, one element per service line. Landing it that way is reasonable — the source sends JSON, you land what the source sends. The problem was what happened next: every downstream query re-parsed that JSON to get at the same handful of fields. One query extracted provider_id with a path expression, another query extracted provider_id with a slightly different path expression, and so on across, roughly, fifteen consumers.”",
+      "“As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes. And I want to be precise about why, because the why is the whole story. Parsing a VARIANT path is per-row work, and we were paying it per row, per query, every run. Worse, a path expression inside a blob can't prune: Snowflake prunes partitions on real columns with min/max metadata, and there is no metadata for 'the provider_id buried inside this JSON'. So every query scanned and parsed far more than it needed. The tell, the measurement that convicted the architecture, was that cost scaled with how many queries touched the data, not just how much data there was. That's not a warehouse-size problem. That's a design problem.”"
+     ]
+    },
+    {
+     "heading": "Alternatives I rejected",
+     "paragraphs": [
+      "“There were two obvious alternatives and I rejected both explicitly. The first was a bigger warehouse: scale up, buy speed, move on. That rents your way out of a design problem — the parse-per-query cost stays, the fifteen definitions of provider_id stay, and the bill grows with volume forever. The second was optimizing queries one at a time, starting with whoever was loudest. That fixes one consumer and leaves fourteen others parsing JSON and drifting. Both treat symptoms. The shared cause was that parsing happened at query time, in every query, instead of once at the boundary.”",
+      "“There's a correctness angle too, not just performance. Fifteen path expressions defining the same field is fifteen chances for definitions to drift apart — one query casts to string, another doesn't, one handles a missing field, another silently doesn't. So the fix had to be one governed definition per field, in one place, that every consumer reads.”"
+     ]
+    },
+    {
+     "heading": "What I built",
+     "paragraphs": [
+      "“So in dbt staging, we extract the VARIANT once into typed columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status — real casts, plain names. The services array gets flattened once in its own staging model, one row per service line, amount cast to NUMBER(10,2) at the boundary. Intermediates stayed ephemeral or views — logic inlined as CTEs, no extra objects — and marts were tables and dynamic tables, the things consumers actually read. Incremental models used is_incremental() with a lookback window, because late-arriving claims taught us that a naive max-date filter drops real data; reprocessing a few days and merging on the key is cheap insurance.”",
+      "“One behavior I guarded explicitly, because it's the sharp edge of this whole pattern: a missing field in the JSON extracts as NULL, not an error. If the source renames a field, your extraction doesn't fail — it silently produces NULLs and every downstream number quietly changes. So the staging models carry not_null and unique tests on the keys. A source rename has to fail loudly at staging, not zero out a column in a mart. Around that, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, and validation failure stops the delivery rather than shipping questionable numbers.”"
+     ]
+    },
+    {
+     "heading": "Measurement and result",
+     "paragraphs": [
+      "“Measurement was query timings before and after on comparable data, at stated volume — and I say 'about' because the numbers are about. The key query went from roughly sixty minutes to about fifteen, while volume tripled from 80 to 250 GB a day. Attribution matters here: one change at a time, measured each, is how I know the staging extraction did it and not noise or a quiet week. And every consumer got faster at once, including the queries nobody individually optimized, because the shared cause was fixed.”",
+      "“The surprises along the way are worth naming: the silent-NULL behavior, and late data breaking naive incremental filters until the lookback window went in. At the next 5x, I'd cluster staging on the real filter columns — encounter_date, provider_id — so pruning can skip most of the table, which only works because these are typed columns now; you can't cluster on a path inside a blob. Incremental merges over full refresh where volume justifies the complexity, workload isolation so backfills can't starve delivery queries, and cost tracked per consumer.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“So the resume line compresses to: extract once into structured staging, push filters onto typed columns, guard the boundary with tests. Sixty to about fifteen through a 3x volume increase, without renting a bigger warehouse to parse JSON. Push on any layer — the profile reading, the silent-NULL guard, the incremental lookback, or the 5x design.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    },
+    {
+     "title": "The services array: flatten once, at service grain",
+     "lang": "Snowflake SQL · LATERAL FLATTEN",
+     "code": "-- models/staging/stg_claim_services.sql\n-- One row per service line — a deliberate grain change,\n-- done once in staging instead of in every consumer query.\nselect\n    payload:claim_id::string              as claim_id,\n    service.value:code::string            as service_code,\n    service.value:amount::number(10, 2)   as amount\nfrom {{ source('raw', 'claims') }},\n     lateral flatten(input => payload:services) as service",
+     "explain": [
+      "LATERAL FLATTEN explodes the services array into rows; service.value is one array element, then the same path-and-cast pattern extracts its fields.",
+      "Say the grain out loud: stg_claims is one row per claim, this is one row per service line. Naming the grain of each model is a senior signal.",
+      "Money is cast to NUMBER(10,2) here, at the boundary — connect it to the amount-mismatch story: types are decided once, in staging."
+     ]
+    },
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Claims pipeline — exact details",
+    "numbers": [
+     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
+     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
+     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
+     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
+    ],
+    "names": [
+     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
+     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
+     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
+     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
+     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
+     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
+    ],
+    "steps": [
+     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
+     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
+     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
+     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
+     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
+     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
+     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
+    ],
+    "probes": [
+     {
+      "q": "Why not just a bigger warehouse?",
+      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”"
+     },
+     {
+      "q": "What does a missing field do?",
+      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”"
+     },
+     {
+      "q": "How do you know the fix caused the improvement?",
+      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”"
+     },
+     {
+      "q": "What's the grain of each model?",
+      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”"
+     },
+     {
+      "q": "Late-arriving claims?",
+      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "How do you know the staging change caused the speedup, not something else?",
+     "a": "“One change at a time, measured each, on comparable data at stated volume. The query profile before showed parse cost dominating; after, the same query against typed columns pruned and scanned a fraction. Attribution by isolation, not by vibes — and I keep the 'about' on the numbers because they're about.”"
+    },
+    {
+     "q": "Why not just scale up the warehouse?",
+     "a": "“That rents your way out of a design problem. The parse-per-query cost stays, the fifteen drifting definitions of provider_id stay, and the bill grows with volume forever. Bigger warehouse is the last lever, after the architecture stops paying parse cost per row per query.”"
+    },
+    {
+     "q": "What were the 'unnecessary joins' in the Snowflake version of this bullet?",
+     "a": "Be ready to name them concretely: [which joins, why they were unnecessary — e.g. joining a dimension only to filter, or re-joining staging to raw to fetch a field that belonged in staging]. If you can't reconstruct it, say the profile showed join cost that disappeared once the fields lived in staging — and don't invent a table name."
+    },
+    {
+     "q": "60 to 15 — is that the transformation or one query?",
+     "a": "Answer precisely as you remember it and keep it consistent: the key transformation/query on the claims pipeline. Don't let it inflate into 'the whole warehouse got 4x faster' under pressure — the narrow true claim is the believable one."
+    }
+   ],
+   "related": [
+    {
+     "id": "sql-variant-extract",
+     "label": "Extract VARIANT once in staging"
+    },
+    {
+     "id": "sql-variant-slow",
+     "label": "Why the VARIANT query is slow"
+    },
+    {
+     "id": "design-claims-scale",
+     "label": "Claims pipeline at the next 5x"
+    },
+    {
+     "id": "sql-clustering-pruning",
+     "label": "Clustering and pruning"
+    }
+   ]
+  },
+  {
+   "id": "resume-databricks-shipment",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Databricks shipment job: over 2 hours → about 40 minutes",
+   "bullet": "Reworked a Databricks shipment tracking job from over 2 hours to about 40 minutes by separating transformations by grain, carrying fewer columns through the job, and broadcasting smaller lookup tables.",
+   "appearsIn": "Generic + Databricks resumes (lead bullet on the Databricks version)",
+   "readiness": "deep",
+   "highLevel": [
+    "“A Databricks shipment-tracking job had crept past two hours — nested JSON flattened by grain, joined to lookups. I diagnosed before tuning: Spark UI task spread showed skew, row counts showed an intermediate grain finer than downstream needed, shuffle sizes showed unused columns being hauled. Fixes in order: aggregate back to shipment grain after flattening, prune columns before shuffles, broadcast small lookups — one at a time, verified by stage timings. Over two hours to about forty minutes, same output verified.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“A shipment-tracking job on Databricks had crept past two hours. Nested JSON, flattened by grain, joined against lookup tables, producing the tracking output downstream depended on. No single obvious cause — which usually means the cause is the data shape, not one bad line.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was to make it fast without changing its output, and to do it by diagnosis rather than knob-turning. Spark has a hundred config parameters and most knob-turning is superstition: change something, timing moves, you've learned nothing you can defend.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Three measurements. The Spark UI showed a stage where a few tasks ran far longer than the median — skew, uneven partitions, most executors idle while stragglers ground. Row counts around the flattening showed the intermediate grain was finer than downstream needed — event-level rows carried through every join and shuffle when the answer was shipment-level. And shuffle sizes showed columns hauled through shuffles that nothing downstream read. Fixes in impact order: aggregate back to shipment grain right after flattening, prune columns before anything shuffles, broadcast the small lookup tables so the big side never shuffles for those joins. One change at a time, verified against stage timings.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Over two hours down to about forty minutes, same output — verified, not assumed. The lesson I generalize: Spark performance is data shape — grain, skew, column width — before it's configuration.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“This bullet is a diagnosis story, so I'll tell it that way: the symptoms were three separate measurements, and the fixes only make sense after them. Over two hours to about forty minutes, and I can attribute which fix bought what because each was verified alone.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“A shipment-tracking job on Databricks was running over two hours. It processed nested JSON — shipment events nested inside shipment records — flattened that structure by grain, joined some dimensions, and produced the tracking output downstream depended on. The runtime had crept up over time until it crossed from 'slow' into 'problem'. And nobody could point at one obvious cause, which is usually the sign the cause is the data shape, not a single bad line of code.”",
+      "“The temptation with Spark is to start turning knobs. There are a hundred configuration parameters, and most knob-turning is superstition: you change something, the job gets faster or slower for reasons you don't understand, and you've learned nothing you can defend. I wanted the diagnosis before the fixes, so I broke 'it's slow' into hypotheses I could actually check.”"
+     ]
+    },
+    {
+     "heading": "Diagnosis: three measurable hypotheses",
+     "paragraphs": [
+      "“First, skew. The Spark UI showed a stage where a few tasks ran far longer than the median — classic uneven partitions, most executors finished and idle while a handful of stragglers ground through oversized partitions. When max task time is many times the median, the stage takes as long as its slowest task, and adding executors does nothing because the work isn't spread across them.”",
+      "“Second, grain. I counted rows around the flattening step. Exploding nested arrays multiplies rows — that's what explode does — and our flattened grain was finer than downstream actually needed. Downstream wanted shipment-level answers; the intermediate was carrying event-level rows through every subsequent join and shuffle. We'd built a huge intermediate and every shuffle after it carried that weight. Third, width: shuffle sizes showed we were hauling columns through shuffles that nothing downstream read. A shuffle carries whatever columns are still selected, so column width is a choice, and we'd been choosing badly by default.”"
+     ]
+    },
+    {
+     "heading": "Fixes, in impact order, verified one at a time",
+     "paragraphs": [
+      "“The fixes followed the diagnosis, in impact order. Fix the grain first: aggregate back to shipment level right after flattening, before joins and shuffles carry the inflated intermediate — latest event timestamp, current status from the latest event, event count. Prune columns early: select only what downstream reads, before any operation that forces a shuffle. And broadcast the small side of joins: ship the small dimension to every executor so the big side never shuffles for that join — with the condition named, that broadcast is right when one side is genuinely small and wrong when it isn't, because you're trading executor memory for avoiding the shuffle.”",
+      "“One change at a time, each verified against stage timings before moving on. That discipline is what separates engineering from superstition here: if a fix didn't move the timing, it didn't stay on faith. It also gives you attribution — I can say which fix bought what, instead of 'we changed some stuff and it got faster'.”"
+     ]
+    },
+    {
+     "heading": "Result and the generalizable lesson",
+     "paragraphs": [
+      "“Over two hours down to about forty minutes, same output — and 'same output' was verified, not assumed, because a faster job that quietly changes results is worse than a slow one. The broader point I'd generalize: Spark performance is usually data shape — grain, skew, column width — before it's configuration. The knobs are the last resort, not the first.”",
+      "“It's the same count-at-every-stage discipline I use in delivery pipelines, pointed at a performance problem instead of a correctness one. Row counts at each stage, task-time spread, shuffle bytes: three numbers that turn an undefined problem into a checklist. Ambiguity shrinks when you replace opinions with counts.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“The resume compresses it to grain, columns, broadcast — in that impact order. If you push on any one: grain is the row-count discipline, pruning is shuffle bytes, broadcast is shuffle avoidance with a memory condition attached. Happy to go into the Spark UI reading in detail.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Diagnosis first: skew, grain, shuffle width",
+     "lang": "PySpark · Spark UI",
+     "code": "# 1) SKEW — Spark UI: a stage where max task time >> median\n#    means uneven partitions; executors idle on stragglers.\n#    Confirm the hot keys:\ndf.groupBy(\"carrier_id\").count().orderBy(desc(\"count\")).show()\n\n# 2) GRAIN — count around the flattening. Exploding nested\n#    arrays multiplies rows; is the intermediate finer\n#    than downstream actually needs?\nprint(\"before explode:\", df.count())\nflat = df.select(\"*\", explode(\"events\").alias(\"event\"))\nprint(\"after explode:\", flat.count())\n\n# 3) WIDTH — shuffle read/write in the stage details:\n#    columns hauled through shuffles that nothing reads.",
+     "explain": [
+      "Three measurable hypotheses instead of knob-turning: task-time spread (skew), row counts around explode (grain), shuffle bytes (width).",
+      "Say the method: one fix at a time, verified against stage timings. If a fix doesn't move the timing, it doesn't stay on faith."
+     ]
+    },
+    {
+     "title": "Fix the grain before it hits a shuffle",
+     "lang": "PySpark",
+     "code": "# Aggregate back to the grain downstream actually needs\n# BEFORE joins and shuffles carry the inflated intermediate.\nshipments = (\n    flat\n    .groupBy(\"shipment_id\", \"carrier_id\")\n    .agg(\n        max(\"event.event_ts\").alias(\"last_event_ts\"),\n        max_by(\"event.status\", \"event.event_ts\").alias(\"status\"),\n        count(\"*\").alias(\"event_count\"),\n    )\n)",
+     "explain": [
+      "The intermediate was event-grain; downstream needed shipment-grain. Every shuffle after the explode was carrying the multiplied rows for no reason.",
+      "max_by picks the status from the latest event — the kind of detail that shows you actually worked at this grain."
+     ]
+    },
+    {
+     "title": "Prune columns early, broadcast the small side",
+     "lang": "PySpark",
+     "code": "from pyspark.sql.functions import broadcast\n\n# Prune BEFORE the shuffle: a shuffle carries only the\n# columns still selected, so width is a choice.\nlean = shipments.select(\n    \"shipment_id\", \"carrier_id\", \"status\", \"last_event_ts\"\n)\n\n# Broadcast the small dimension: it ships to every\n# executor, so the big side never shuffles for this join.\nresult = lean.join(broadcast(dim_carrier), on=\"carrier_id\")",
+     "explain": [
+      "Column pruning is free performance: select early, before any join or groupBy forces a shuffle of columns nobody reads.",
+      "Broadcast join trades memory on each executor for avoiding a shuffle of the big table — right when one side is genuinely small, wrong when it isn't. Name that condition."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Databricks shipment job — exact details",
+    "numbers": [
+     "Runtime: over 2 hours → about 40 minutes. Same output, verified — not assumed.",
+     "Three measurements: task-time spread (max vs median), row counts before/after explode, shuffle read/write bytes.",
+     "Fix order by impact: grain first, then column pruning, then broadcast joins. One change at a time, stage timings as arbiter."
+    ],
+    "names": [
+     "Spark UI: stage task durations, shuffle read/write, executor idle time.",
+     "Skew: a few tasks far longer than the median; stage takes as long as its slowest task; adding executors does nothing.",
+     "Grain: explode(events) multiplies rows; intermediate was event-grain, downstream needed shipment-grain.",
+     "Prune: select only needed columns before any shuffle — a shuffle carries whatever is still selected.",
+     "Broadcast: broadcast(dim) ships the small side to every executor; big side never shuffles. Auto-threshold spark.sql.autoBroadcastJoinThreshold, 10 MB estimated by default.",
+     "Aggregate back: groupBy shipment_id, max event_ts, max_by(status, event_ts) for current status, count events."
+    ],
+    "steps": [
+     "1. Refuse knob-turning: break “it's slow” into three measurable hypotheses — skew, grain, width.",
+     "2. Skew check: Spark UI task-time spread; confirm hot keys with groupBy key counts.",
+     "3. Grain check: count rows before and after explode; compare intermediate grain to what downstream needs.",
+     "4. Width check: shuffle bytes; find columns hauled through shuffles that nothing reads.",
+     "5. Fix grain: aggregate to shipment level right after flattening, before joins/shuffles carry the inflated intermediate.",
+     "6. Prune columns early; broadcast the small side of joins (only when genuinely small — OOM if not).",
+     "7. Verify each fix against stage timings; keep only what the numbers support. Verify same output."
+    ],
+    "probes": [
+     {
+      "q": "Why not add executors / tune config first?",
+      "a": "“With skew, the stage takes as long as its slowest task — extra executors idle. Spark performance is usually data shape: grain, skew, column width, before configuration.”"
+     },
+     {
+      "q": "How did you know it was skew?",
+      "a": "“Task-time spread in the Spark UI: a few tasks far longer than the median, most executors finished and idle waiting on stragglers.”"
+     },
+     {
+      "q": "What was wrong with the flattening?",
+      "a": "“Explode multiplied rows to event grain, but downstream needed shipment grain — every shuffle after it carried the inflated intermediate.”"
+     },
+     {
+      "q": "When is broadcast wrong?",
+      "a": "“When 'small' is a lie: every executor must hold the table and the driver collects it first — executor/driver OOM. Know the size, re-check as data grows.”"
+     },
+     {
+      "q": "How did you attribute the speedup?",
+      "a": "“One change at a time, verified against stage timings. If a fix didn't move the timing, it didn't stay on faith.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“Fix the shape of the data before you touch the config — grain and pruning beat exotic tuning.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Broadcasting — how small is 'smaller'? What if it grows?",
+     "a": "“Broadcast is right when one side is genuinely small enough to hold in executor memory — Spark's auto threshold is 10 MB estimated by default, and you can force it with the hint when you know the size and the statistics don't. The failure mode is when 'small' becomes a lie: driver collects it, every executor holds it, and you OOM. So the discipline is knowing the size and re-checking as data grows — broadcast is a monitored decision, not a permanent one.”"
+    },
+    {
+     "q": "Did you try salting / AQE / more executors?",
+     "a": "“More executors doesn't fix skew — the stage takes as long as its slowest task, and idle executors don't shorten a straggler. AQE's skew handling is a real tool and I'd reach for it when the skew is in a join key I can't restructure. Here the root causes were grain and width, which no config fixes — fix the shape first, then let AQE mop up what's left.” Only claim AQE usage if you actually turned it on; otherwise keep it as 'what I'd reach for'."
+    },
+    {
+     "q": "How did you verify 'same output'?",
+     "a": "“Counts and checksums/aggregates on the output before and after each change, at the shipment grain — row count, distinct shipments, totals that downstream reconciles. A faster job that quietly changes results is worse than a slow one, so equivalence was a gate, not an assumption.” [Name the exact checks you ran.]"
+    }
+   ],
+   "related": [
+    {
+     "id": "spark-shipment-skew",
+     "label": "Shipment job skew diagnosis"
+    },
+    {
+     "id": "spark-broadcast-join",
+     "label": "Broadcast joins"
+    },
+    {
+     "id": "spark-salting-skew",
+     "label": "Salting for skew"
+    },
+    {
+     "id": "spark-aqe",
+     "label": "Adaptive query execution"
+    }
+   ]
+  },
+  {
+   "id": "resume-dag-factory",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Airflow DAG Factory client deliveries (Snowflake/BigQuery → SFTP/S3/GCS)",
+   "bullet": "Built client delivery workflows in Airflow using a DAG Factory pattern, with Jinja queries running in Snowflake and BigQuery and deliveries to SFTP, S3 and GCS, handling tables in the hundreds of millions of rows.",
+   "appearsIn": "All three resumes",
+   "readiness": "deep",
+   "highLevel": [
+    "“Many Airflow client deliveries, same shape — land, transform, validate, deliver — but hand-built DAGs drift. I built a DAG Factory: deliveries generated from config declaring source, grain, amount column, destination; Jinja-templated SQL rendering against Snowflake or BigQuery; files out to SFTP, S3, or GCS, tables in the hundreds of millions of rows. Gates in the pattern: stage counts, grain fan-out checks, amount reconciliation, and validation failure stops the delivery. It caught a real DECIMAL-versus-FLOAT mismatch before a client did.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“We had many client deliveries in Airflow with the same structural shape — land, transform, validate, deliver — and hand-built DAGs for each. Hand-built means drift: one client's pipeline gets a validation check another's doesn't, a fix lands in three DAGs and not the fourth, and 'what exactly does this delivery validate?' has no concrete answer. The tables were in the hundreds of millions of rows, queries ran in Snowflake and BigQuery depending on the client, and files went out to SFTP, S3, or GCS.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was to make every delivery the same pipeline shape with the same gates, so correctness was a property of the pattern, not of whoever wrote that client's DAG.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“We built a DAG Factory: DAGs generated from config — a new delivery is a config entry declaring source, grain, amount column, destination, not a new hand-written DAG. The transform queries are Jinja-templated SQL so the same pattern renders against Snowflake or BigQuery. The gates are the substance: row counts at every stage, grain checks for join fan-out, filter/dedup/late-row cases accounted for by name, and amount reconciliation before delivery. Validation failure stops the delivery — the file does not go out.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Drift ended, 'what does this delivery validate?' became answerable, and bad data started getting caught inside the pipeline instead of at the client. That gate caught a real case: two models disagreeing on amounts because one carried DECIMAL(10,2) and the other FLOAT, rounding apart by cents.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“I'll go deep on this one in layers: why generation from config, how Jinja lets one pattern serve Snowflake and BigQuery, what the gates actually check at hundreds-of-millions-of-rows scale, and the stop-on-failure policy I'd defend. The generation is the easy part; the gates are the substance.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“We had many client deliveries in Airflow with the same structural shape — land the data, transform it, validate it, deliver the file — and hand-built DAGs for each one. Hand-built sounds flexible, and it is, right up until it means drift: one client's pipeline gets a validation check that another's doesn't, a fix lands in three DAGs and not the fourth, and when someone asks 'what exactly does this delivery validate?', nobody can answer precisely. That question should have a concrete answer, and in a hand-built world it doesn't.”",
+      "“The risk isn't theoretical. Deliveries carry amounts clients reconcile and make decisions on. A silent row drop, a join that fans out and inflates every total, a type mismatch rounding amounts apart — each of those reaches the client if nothing inside the pipeline catches it. Clients should not be our QA department.”"
+     ]
+    },
+    {
+     "heading": "What we built: generation from config",
+     "paragraphs": [
+      "“We built a DAG Factory: DAGs generated from config, so a new delivery is a config entry — source, grain, amount column — not a new hand-written DAG. The pattern is defined once: land, transform, validate, deliver. Every delivery generated from it inherits the same structure and, critically, the same validation gates. A check added to the pattern exists in every delivery, immediately, with no drift and no fourth DAG somebody forgot.”",
+      "“The config doubles as the contract. Everything the gates need to validate a delivery is declared in one place: what the grain is, which column is money, where the data lands. That declaration is what makes validation mechanical instead of remembered.”"
+     ]
+    },
+    {
+     "heading": "The gates are the substance",
+     "paragraphs": [
+      "“Generation is the easy part; the gates are the substance. Row counts at every stage, in versus out, so silent drops and duplications surface as count breaks with numbers attached. Grain checks for fan-out: rows versus distinct grain keys, because a multiplying join inflates every amount downstream while totals still look plausible. Explicit handling of filter, dedup, and late-row cases — legitimate count differences are accounted for by name, so a count break unambiguously means bug, not 'probably fine'. And amount reconciliation before delivery, joining the models that should agree and counting disagreements.”",
+      "“That last gate earned its keep on a real case: two models disagreeing on amounts because one carried DECIMAL(10,2) and the other FLOAT, rounding apart by cents. The logic in both was fine; the types weren't. The gate caught that class of bug inside the pipeline, before a client reconciled our cents for us.”"
+     ]
+    },
+    {
+     "heading": "The policy decision and the result",
+     "paragraphs": [
+      "“The policy decision on top of the mechanism: validation failure stops the delivery. The file does not go out. I'd defend that trade explicitly, because it's the part people push on: a late delivery is a conversation — here's what broke, here's the count, here's the fix, here's when you'll have it. Wrong numbers at a client are a trust event, and the correction conversation is far worse than the late conversation. Stop-on-failure also changes the internal conversation from 'can we ship anyway?' to 'what do the counts say?', which is a much better conversation.”",
+      "“I'll keep the claims honest: I can describe the pattern and the checks concretely, and I won't invent client counts or savings percentages I don't actually know. What I can say is the drift ended, 'what does this delivery validate?' became a question with a concrete answer, and bad data started getting caught inside the pipeline instead of at the client.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“Two specifics from the bullet worth naming: Jinja templating is what lets one delivery pattern render dialect-correct SQL for Snowflake and BigQuery without forking the pipeline, and at hundreds of millions of rows the gates have to be aggregate checks — counts, distinct grain keys, amount sums — not row-by-row inspection. Cheap checks, run every time, that catch the expensive failures.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Config-driven generation: a new delivery is a config entry",
+     "lang": "Python · Airflow DAG Factory",
+     "code": "DELIVERIES = [\n    {\"client\": \"client_a\", \"source\": \"raw.orders\",\n     \"grain\": \"transaction_id\", \"amount_col\": \"amount\"},\n    {\"client\": \"client_b\", \"source\": \"raw.shipments\",\n     \"grain\": \"shipment_id\", \"amount_col\": \"charge\"},\n    # new client = one more entry, not a new hand-built DAG\n]\n\nfor cfg in DELIVERIES:\n    dag = build_delivery_dag(cfg)   # land -> transform\n                                    # -> validate -> deliver\n    globals()[dag.dag_id] = dag     # Airflow discovers it",
+     "explain": [
+      "Hand-built DAGs drift: one client's pipeline gets a check another's doesn't. Generating from config makes the checks part of the pattern, identical for every delivery.",
+      "The config is the contract: source, grain, amount column — everything the gates need to validate that delivery is declared in one place."
+     ]
+    },
+    {
+     "title": "Count at every stage; failure stops the delivery",
+     "lang": "Python · Airflow validation task",
+     "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
+     "explain": [
+      "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
+      "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
+      "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
+     ]
+    },
+    {
+     "title": "Grain check: fan-out inflates every amount downstream",
+     "lang": "SQL · validation gate",
+     "code": "-- If rows > distinct grain keys, a join multiplied rows\n-- and every sum downstream is inflated.\nselect\n    count(*)                        as rows_out,\n    count(distinct transaction_id)  as grain_keys\nfrom transformed_delivery;\n-- gate: rows_out must equal grain_keys at this grain",
+     "explain": [
+      "Fan-out is the silent killer in delivery pipelines: totals still look plausible, just bigger. Rows vs distinct keys catches it in one query.",
+      "This plus stage counts plus amount reconciliation is the full gate set — name all three when they ask what 'validation' concretely means."
+     ]
+    }
+   ],
+   "details": {
+    "title": "DAG Factory + validation gates — exact details",
+    "numbers": [
+     "Pattern per delivery: land → transform → validate → deliver. Same shape, every client.",
+     "Counts at every stage: landed, transformed, delivered — in vs out, with filter/dedup/late subtracted explicitly.",
+     "Fan-out check: rows_out must equal count(distinct grain key). Amount gate: mismatch count = 0.",
+     "Policy: validation failure stops the delivery. No file goes out. Late = conversation; wrong = trust event."
+    ],
+    "names": [
+     "Config per delivery: client, source, grain key (e.g. transaction_id), amount column. New client = config entry, not a hand-built DAG.",
+     "Generation: build_delivery_dag(cfg) in a loop, registered in globals() for Airflow discovery.",
+     "Gate failure: raise (AirflowFailException in the reference) — validate task fails, deliver task downstream never runs.",
+     "Legitimate count changes, named: filtered, deduped, late-held. Anything else breaking counts is a bug.",
+     "Gate set, all three: stage counts, grain/fan-out check, amount reconciliation.",
+     "Proof case: gate caught DECIMAL(10,2) vs FLOAT amount disagreement inside the pipeline, before the client."
+    ],
+    "steps": [
+     "1. Problem: hand-built DAGs drift — one client gets a check another doesn't; 'what does this delivery validate?' has no concrete answer.",
+     "2. Generate DAGs from config: one pattern, checks built into the pattern, identical for every delivery.",
+     "3. Count at every stage; account filter/dedup/late explicitly so a count break unambiguously means bug.",
+     "4. Grain check: rows vs distinct grain keys catches fan-out inflating every amount downstream.",
+     "5. Amount reconciliation before delivery: join models that should agree, count disagreements including one-sided ids.",
+     "6. Stop-on-failure policy, communicated before it bites: stop with counts and a diagnosis, fix, redeliver provably complete.",
+     "7. Keep claims honest: describe pattern and checks concretely; no invented client counts or savings percentages."
+    ],
+    "probes": [
+     {
+      "q": "What does 'validation' concretely mean here?",
+      "a": "“Three gates: row counts at every stage, grain check rows vs distinct keys, amount reconciliation. Failure stops the delivery.”"
+     },
+     {
+      "q": "Counts legitimately change though — filters?",
+      "a": "“Filter, dedup, and late-row cases are subtracted explicitly by name. That's what makes a remaining count break mean bug, not 'probably fine'.”"
+     },
+     {
+      "q": "Why stop the delivery instead of warn?",
+      "a": "“A late delivery is a conversation; wrong numbers at a client are a trust event. A warning in a log nobody reads is decoration.”"
+     },
+     {
+      "q": "Did the gates ever catch anything real?",
+      "a": "“Yes — two models disagreeing on amounts, DECIMAL(10,2) versus FLOAT rounding apart. Caught inside the pipeline, not at the client.”"
+     },
+     {
+      "q": "What if you were overruled on shipping?",
+      "a": "“I'd want the override in writing with the risk stated — that's the other half of pushing back professionally.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“Make the safe path the default path: one pattern, gates with real counts, clients stop being our QA department.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Jinja in SQL — isn't that how you get injection / untestable queries?",
+     "a": "“Jinja here templates structure, not user input: table names, the grain columns, the amount column, date partitions — all from our own config, which is code-reviewed like code. Values still go through parameters. And the rendered SQL is what gets logged, so debugging reads the actual query that ran, not the template. The alternative — hand-writing the same query per client per dialect — is the drift problem the factory exists to kill.”"
+    },
+    {
+     "q": "Hundreds of millions of rows — how do validation gates not become the bottleneck?",
+     "a": "“The gates are aggregates: count(*), count(distinct grain), sum(amount) — one scan each, or folded into the transform itself. Compared to the transform and the file write, that's noise. What you can't do at that scale is row-level Python validation; what you must do is exactly these cheap numerical proofs, because eyeballing is impossible and clients reconcile totals.”"
+    },
+    {
+     "q": "A client is screaming for their file and the gate failed. What do you do?",
+     "a": "“The file doesn't go out wrong. A late delivery is a conversation — here's the count break, here's the cause, here's when you'll have it. Wrong numbers are a trust event and the correction conversation is far worse. If there's a genuine business override, it's a named human decision with the discrepancy documented, never a silent bypass — and the gate stays on for the next run.”"
+    },
+    {
+     "q": "How many clients / DAGs? What savings?",
+     "a": "Don't invent counts. “I'll keep claims to what I know: many deliveries, one pattern, tables in the hundreds of millions of rows. I won't invent a client count or a savings percentage — the defensible claim is drift ended and the gates caught real bugs, including the DECIMAL-versus-FLOAT amount mismatch.”"
+    }
+   ],
+   "related": [
+    {
+     "id": "pipe-airflow-dag-factory",
+     "label": "DAG Factory pattern"
+    },
+    {
+     "id": "pipe-sftp-failure",
+     "label": "SFTP delivery failure mid-run"
+    },
+    {
+     "id": "sql-amount-mismatch",
+     "label": "DECIMAL vs FLOAT amount mismatch"
+    },
+    {
+     "id": "pipe-airflow-scheduling",
+     "label": "Airflow scheduling semantics"
+    }
+   ]
+  },
+  {
+   "id": "resume-dbt-dynamic-dq",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "dbt models, dynamic tables, and validation that stops bad deliveries",
+   "bullet": "Built dbt models and dynamic tables in Snowflake, and added validation for required fields, duplicates and record counts so a failed check stopped a delivery instead of sending bad data downstream.",
+   "variants": [
+    "Snowflake version, part 1: “Built dbt models and dynamic tables in Snowflake from multiple sources, and used Airflow with Snowflake to create dynamic tables.”",
+    "Snowflake version, part 2: “Added data quality checks for required fields, duplicates, expected delivery dates and record counts, with dbt tests for not_null, freshness and reconciliation, so a failed check stopped a bad delivery.”"
+   ],
+   "appearsIn": "All three resumes (split into two bullets on the Snowflake version)",
+   "readiness": "deep",
+   "highLevel": [
+    "“The transformation layer was dbt on Snowflake — staging extracting raw JSON once into typed columns, ephemeral intermediates, marts as tables and dynamic tables — with correctness made mechanical. Generic tests guard staging keys, freshness watches the source, a singular test reconciles mart totals back to staging, and delivery validation checks required fields, duplicates, and record counts. Keys and money are errors that block; cosmetic drift warns. A failed check stops the delivery instead of warning into a log nobody reads.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“The transformation layer was dbt on Snowflake: staging models extracting the raw JSON once into typed columns, intermediates ephemeral or views, marts as tables and Snowflake dynamic tables for the serving layer. Airflow orchestrated it, including creating and refreshing the dynamic tables. The risk this bullet is about: a transformation can succeed as SQL and still be wrong as data — missing required fields, duplicated grain, counts that don't tie — and without checks, that wrongness ships downstream or to a client.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was to make correctness mechanical: every model carrying the checks that correspond to its actual failure modes, and a failed check stopping the delivery rather than warning into a log nobody reads.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Generic dbt tests guard the staging boundary — not_null and unique on keys, because a renamed JSON field extracts as NULL and must fail loudly. Freshness tests watch source loaded_at, because a stale source producing fresh-looking marts is one of the most dangerous failure modes there is. A singular test reconciles the money — mart total versus staging total — because generic tests check shape and only reconciliation checks that amounts survived. Around delivery: required-field, duplicate, expected-date, and record-count validation in the gate. Severity is policy: keys and money are errors that block; cosmetic drift warns. If everything blocks, people override; if nothing blocks, tests are decoration.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Bad data started dying in the pipeline instead of at the client — including a real DECIMAL(10,2)-versus-FLOAT amount disagreement that reconciliation caught by cents. Tests aren't coverage for its own sake; each one is a named failure mode with a mechanism attached.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "The layering: staging, intermediate, marts, dynamic tables",
+     "paragraphs": [
+      "“Layer by layer, because the layers are the answer. Staging: one model per source, extract the VARIANT once into typed columns, plain names, tests on the keys — this is the boundary where raw becomes governed. Intermediate: ephemeral models or views, logic reuse without storage, joins and grain changes named as models instead of buried in one giant query. Marts: tables and Snowflake dynamic tables, the business-ready layer consumers actually read.”",
+      "“Dynamic tables deserve their own sentence because they're a different contract from a dbt table. A dynamic table declares the query and a target lag, and Snowflake maintains it incrementally behind the scenes — you trade control over exactly when and how refresh happens for not operating that refresh yourself. Airflow's role was creating them and orchestrating around them: the DAG knows the dynamic table exists, checks its freshness, and gates delivery on it, even though Snowflake runs the refresh. Orchestration and transformation stay in their lanes: Airflow schedules and gates, dbt transforms and tests, Snowflake maintains the serving table.”",
+      "“Incremental models where volume justified it: is_incremental() with a lookback window and a merge on the key, because late-arriving data makes a naive max-date filter drop real rows. Reprocessing a few days and merging is cheap insurance. And full-refresh stays available as the honest escape hatch — Fivetran-fed models ran full refreshes where that was the right trade, because incremental is an optimization, never a trap. Spend complexity where the compute bill or the latency requirement says so, not where fashion does.”"
+     ]
+    },
+    {
+     "heading": "The test taxonomy: shape, freshness, money",
+     "paragraphs": [
+      "“Three families of checks, each aimed at a failure class. Shape: not_null, unique, accepted values, relationships — generic tests on staging keys especially, because the silent-NULL behavior of JSON extraction means shape failures are quiet by default. Freshness: source loaded_at watched with warn and error thresholds tied to the SLA, because everything downstream of a stale source looks healthy while being wrong. Money: singular reconciliation tests — SQL that returns failing rows, mart versus staging totals beyond tolerance, passing when it returns nothing.”",
+      "“Tolerance is a deliberate choice: exact equality for counts, cent-level tolerance only where rounding legitimately occurs — and needing tolerance is itself a signal about types somewhere in the chain. I know that from the incident: two models, DECIMAL(10,2) on one side, FLOAT on the other, amounts rounding apart by cents. Reconciliation is precisely the mechanism that catches that class before delivery.”"
+     ]
+    },
+    {
+     "heading": "The gate and the policy",
+     "paragraphs": [
+      "“Tests inside dbt protect models; the delivery gate protects the client. Required fields present, no duplicate grain keys, expected delivery date actually present, record counts within the accounted-for range — filter, dedup, and late-row differences explained by name so a count break means bug. Any failure stops the delivery. Not a warning: the file does not go out.”",
+      "“I'll defend that policy the same way every time: late is a conversation, wrong is a trust event. And severity discipline is what keeps the policy alive — if cosmetic drift blocks deliveries, someone eventually builds a bypass and the real checks die with it. Keys and money block. Cosmetics warn. That line is a design decision, and it's mine to explain.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "The dbt pattern: staging → ephemeral intermediates → marts",
+     "lang": "dbt config",
+     "code": "-- staging: extract semi-structured data once, typed\n{{ config(materialized='view') }}        -- or table at volume\n\n-- intermediates: logic only, inlined as CTEs, no objects\n{{ config(materialized='ephemeral') }}\n\n-- marts: what consumers read — tables / dynamic tables\n{{ config(materialized='table') }}\n-- dynamic table variant: Snowflake refreshes it on a\n-- target lag instead of a dbt run rebuilding it",
+     "explain": [
+      "Ephemeral means the intermediate is compiled into the downstream query as a CTE — reusable logic with no extra object to maintain or pay to store.",
+      "Materialize where it pays: staging and marts are real objects because many queries read them; intermediates stay ephemeral until reuse or cost says otherwise."
+     ]
+    },
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    },
+    {
+     "title": "Incremental with a lookback window for late data",
+     "lang": "dbt · Snowflake merge",
+     "code": "{{ config(materialized='incremental', unique_key='claim_id') }}\n\nselect * from {{ ref('stg_claims') }}\n\n{% if is_incremental() %}\n  -- Reprocess a small window so late-arriving claims\n  -- still land; the merge on unique_key dedupes them.\n  where encounter_date >= (\n      select dateadd(day, -3, max(encounter_date)) from {{ this }}\n  )\n{% endif %}",
+     "explain": [
+      "is_incremental() is true only on runs after the first; the first run builds the full table, later runs merge just the new slice on unique_key.",
+      "The lookback is the scar tissue: a naive max-date filter drops claims that arrive late. Reprocessing 3 days and merging is cheap insurance — say that trade explicitly."
+     ]
+    },
+    {
+     "title": "Prevention as a gate, not a resolution",
+     "lang": "SQL · validation gate",
+     "code": "-- Runs in the pre-delivery validation gate.\n-- If this returns anything but 0, the delivery stops.\nselect count(*) as mismatches\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\nwhere a.transaction_id is null\n   or b.transaction_id is null\n   or a.amount <> b.amount;",
+     "explain": [
+      "The ending to emphasize: you don't have to remember to check types — the pipeline refuses to deliver when amounts don't reconcile.",
+      "Correctness you have to remember isn't correctness. The gate is the mechanism; the type fix alone would have been a one-off."
+     ]
+    }
+   ],
+   "details": {
+    "title": "dbt + dynamic tables + validation — exact details",
+    "numbers": [
+     "Claims staging underneath: about 80 → 250 GB/day, key query roughly 60 → about 15 minutes.",
+     "Money type: NUMBER(10,2) / DECIMAL(10,2) end to end; FLOAT is the bug that reconciliation caught."
+    ],
+    "names": [
+     "dbt staging / intermediate (ephemeral, views) / marts (tables, dynamic tables)",
+     "Dynamic table target lag; Airflow creates + gates, Snowflake refreshes",
+     "not_null, unique, freshness (loaded_at), singular reconciliation test",
+     "is_incremental() + lookback window + merge on key; full-refresh escape hatch"
+    ],
+    "steps": [
+     "Staging extracts once, typed, tests on keys (silent-NULL guard).",
+     "Intermediates ephemeral/views; marts tables/dynamic tables.",
+     "Freshness on source loaded_at; stale source must not look fresh.",
+     "Singular test reconciles money; counts exact, cents tolerated only where rounding is legitimate.",
+     "Delivery gate: required fields, duplicates, expected date, counts — failure stops delivery."
+    ],
+    "probes": [
+     {
+      "q": "Dynamic tables vs dbt incremental — when each?",
+      "a": "“Dynamic tables when the serving layer wants declared freshness with Snowflake operating the refresh — you give up control of refresh mechanics. dbt incremental when I need the merge logic, lookback, and tests under my control in the transformation layer. They're different contracts: managed freshness versus owned transformation. I used both, in different layers, on purpose.”"
+     },
+     {
+      "q": "dbt tests run after the model builds — isn't that too late?",
+      "a": "“Tests on staging run before marts consume it in the DAG order, and the delivery gate runs before anything leaves. The sequence is the protection: build staging, test staging, build marts, reconcile, gate, deliver. A test that runs after delivery would be an autopsy; these run as gates between stages.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "What target lag on the dynamic tables? What did refresh cost?",
+     "a": "Fill from memory: [target lag values, which tables, any refresh-cost surprises]. If you don't remember exact lags, say the lag was set from the consumer's freshness need per table and don't invent a number — the contract explanation carries the answer."
+    },
+    {
+     "q": "Expected delivery dates — how did you know what to expect?",
+     "a": "“The delivery config declares the cadence and grain, so 'expected' is mechanical: for this client and date, a delivery row set must exist with counts in the accounted range. Absence is a failure mode too — a missing delivery that nobody notices is as bad as a wrong one, so the check asserts presence, not just correctness of what's there.”"
+    }
+   ],
+   "related": [
+    {
+     "id": "pipe-dbt-incremental",
+     "label": "dbt incremental pattern"
+    },
+    {
+     "id": "pipe-dbt-tests-deep",
+     "label": "dbt tests in depth"
+    },
+    {
+     "id": "pipe-fivetran-dynamic",
+     "label": "Fivetran + dynamic tables trade"
+    },
+    {
+     "id": "design-data-quality",
+     "label": "Data quality system design"
+    }
+   ]
+  },
+  {
+   "id": "resume-delivery-grain",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Delivery model grain: client × audience × identifier × delivery date",
+   "bullet": "Structured client delivery data in Snowflake by setting the grain first, one row per client, audience, identifier and delivery date, to support delivery volume, success rates and historical tracking.",
+   "appearsIn": "Snowflake resume only",
+   "readiness": "deep",
+   "highLevel": [
+    "“Delivery data had to answer volume, success rate, and history reliably — and that's decided by grain before any table exists. I set it first: one row per client, audience, identifier, and delivery date, unique-tested so duplicates fail the build instead of inflating volume. Measures stored additively — delivered and success counts separate, never a precomputed rate, because rates don't aggregate. A standing fan-out check, rows versus distinct grain keys, guards against multiplying joins. Grain first; the metrics become simple queries.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“Client delivery data in Snowflake had to answer three questions reliably: how much did we deliver, what was the success rate, and how does that trend historically. Those questions sound simple and are entirely determined by one decision made before any table exists: the grain — one row per what.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was to structure the delivery model so those metrics were correct by construction, not by careful querying. If the grain is wrong, every aggregate on top is wrong in a way that's hard to see — totals look plausible while being inflated or double-counted.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“I set the grain first: one row per client, audience, identifier, and delivery date. That composite is the key — unique-tested, so a duplicate grain row fails the build instead of inflating volume. Measures stored additively: delivered count and success count as separate columns, never a precomputed success rate, because rates don't aggregate — you sum numerators and denominators and divide at query time. Delivery date as a real date column so historical tracking is a filter, not archaeology. And the fan-out check as a standing gate: rows versus distinct grain keys, because a multiplying join upstream is exactly how this model would silently rot.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Volume, success rate, and history all became simple queries over a model whose correctness is enforced by tests, not by everyone remembering the rules. Grain first is the whole modeling discipline in two words.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Why grain is the first decision, not a detail",
+     "paragraphs": [
+      "“Every modeling failure I care about is a grain failure wearing a costume. Join a delivery fact to a dimension that has multiple rows per key and volume doubles — fan-out — while every individual number still looks reasonable. Store a success rate as a column and someone averages the averages across clients with wildly different volumes and gets a number that's simply false. Leave delivery date as a string inside a filename and historical tracking becomes parsing. All three are prevented by decisions made before the first CREATE TABLE.”",
+      "“So: one row per client, audience, identifier, delivery date. Each element earns its place. Client and audience because deliveries are scoped and reported that way. Identifier because that's the unit being delivered to or about — the thing whose duplicates would inflate volume. Delivery date because the same identifier delivered on two dates is two facts, and history is a first-class question, not a reconstruction.”"
+     ]
+    },
+    {
+     "heading": "Additive measures and the rate trap",
+     "paragraphs": [
+      "“Measures: delivered count, success count, failure count — additive integers that sum correctly across any slice: client, audience, week, quarter. Success rate is computed at query time as sum(success) over sum(delivered). The moment you store the rate, you've stored a number that cannot be correctly combined with any other rate unless you also stored its denominator — at which point you stored the counts anyway and the rate column is a trap for the next analyst.”",
+      "“This is the same principle as money types: the definition lives in the model, enforced once, instead of being re-derived — slightly differently — in every dashboard. One governed definition per metric.”"
+     ]
+    },
+    {
+     "heading": "Enforcement: tests and the fan-out gate",
+     "paragraphs": [
+      "“Declared grain without enforcement is a hope. The composite key gets a unique test — in dbt, a unique_combination_of_columns test — so a duplicate grain row fails the build. Not-null on every grain column, because a NULL in the key is a row that aggregates into a bucket nobody queries. And upstream, the fan-out check: rows versus distinct grain keys after every join that feeds this model, because that's where grain actually breaks in practice — not in the model definition, in a join three steps earlier.”",
+      "“Historical tracking then falls out: delivery date is a typed column, partitions or clustering can use it, and 'how did success rate trend for this client' is a group-by, not a forensic exercise. The model answers the three questions it was built for because it was built grain-first for exactly those questions.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "The grain, enforced",
+     "lang": "dbt schema.yml + Snowflake SQL",
+     "code": "# models/delivery.yml — grain as a tested contract\nmodels:\n  - name: fct_delivery\n    tests:\n      - dbt_utils.unique_combination_of_columns:\n          combination_of_columns:\n            [client_id, audience_id, identifier, delivery_date]\n    columns:\n      - name: client_id\n        tests: [not_null]\n      - name: delivery_date\n        tests: [not_null]\n      # measures are additive counts; NO stored success_rate column\n\n-- success rate at query time: sum numerators, sum denominators\nselect\n    client_id,\n    sum(success_count) * 1.0 / nullif(sum(delivered_count), 0)\n        as success_rate,\n    sum(delivered_count) as volume\nfrom fct_delivery\nwhere delivery_date >= dateadd(day, -90, current_date)\ngroup by client_id",
+     "explain": [
+      "Point at unique_combination_of_columns: that's the grain declaration made executable. A duplicate fails the build, not the client's reconciliation.",
+      "nullif guards the divide-by-zero; the rate is derived, never stored — say why: stored rates can't be re-aggregated."
+     ]
+    },
+    {
+     "title": "Grain check: fan-out inflates every amount downstream",
+     "lang": "SQL · validation gate",
+     "code": "-- If rows > distinct grain keys, a join multiplied rows\n-- and every sum downstream is inflated.\nselect\n    count(*)                        as rows_out,\n    count(distinct transaction_id)  as grain_keys\nfrom transformed_delivery;\n-- gate: rows_out must equal grain_keys at this grain",
+     "explain": [
+      "Fan-out is the silent killer in delivery pipelines: totals still look plausible, just bigger. Rows vs distinct keys catches it in one query.",
+      "This plus stage counts plus amount reconciliation is the full gate set — name all three when they ask what 'validation' concretely means."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Delivery grain — exact details",
+    "numbers": [
+     "Grain: one row per client × audience × identifier × delivery date. Four columns, composite key.",
+     "Three questions it serves: delivery volume, success rate, historical tracking."
+    ],
+    "names": [
+     "unique_combination_of_columns, not_null on grain columns",
+     "Additive measures: delivered_count, success_count; rate derived at query time",
+     "Fan-out check: rows vs count(distinct grain keys)"
+    ],
+    "steps": [
+     "Declare grain before tables: client, audience, identifier, delivery date.",
+     "Store additive counts only; never a precomputed rate.",
+     "Enforce with unique-combination + not_null tests.",
+     "Gate upstream joins with the fan-out check."
+    ],
+    "probes": [
+     {
+      "q": "Why is identifier in the grain instead of aggregated away?",
+      "a": "“Because duplicates at the identifier level are exactly how volume inflates. Keeping identifier in the grain makes duplication detectable by the unique test; aggregating it away early would bake any upstream duplication into the totals where no test can see it. You can always aggregate up from a fine grain; you can never recover detail you aggregated away.”"
+     },
+     {
+      "q": "What if a delivery is re-sent / corrected?",
+      "a": "“Then the model needs a stated policy: restate the delivery-date rows (delete-and-reload scoped to client + date) or append a correction with its own timestamp. Either is defensible; what's not defensible is both happening by accident. [Say which policy yours used.]”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Isn't this just a fact table? What's the hard part?",
+     "a": "“The table is easy; the discipline is the hard part. Grain declared first, measures kept additive, uniqueness enforced by test, fan-out gated upstream — most delivery models I've seen fail on one of those four while looking fine. The bullet is claiming the discipline, and the failure modes are how I prove I know it.”"
+    }
+   ],
+   "related": [
+    {
+     "id": "model-fact-grain",
+     "label": "Fact table grain"
+    },
+    {
+     "id": "sql-fanout",
+     "label": "Join fan-out"
+    },
+    {
+     "id": "model-additive-measures",
+     "label": "Additive measures"
+    },
+    {
+     "id": "model-metric-definition",
+     "label": "Metric definitions"
+    }
+   ]
+  },
+  {
+   "id": "resume-event-mentor",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Event-driven pipelines (Kinesis/Lambda/S3) + mentoring juniors",
+   "bullet": "Worked on event driven pipelines with Kinesis, Lambda and S3, and mentored junior engineers on pipeline design, Airflow dependencies and debugging from logs.",
+   "variants": [
+    "Databricks version: “Built event driven pipelines in Python on AWS with Kinesis, Lambda and S3, and mentored junior engineers on pipeline design, Airflow dependencies and debugging from logs.”",
+    "Snowflake version folds this into the DAG Factory bullet: “…Also built event driven pipelines with Kinesis, Lambda and S3, and mentored junior engineers on pipeline design and debugging from logs.”"
+   ],
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "Two halves, both need your specifics: what events, what volume/latency, what the Lambda did with them; and one concrete mentoring example (who, what problem, what changed). Mechanism below is ready; examples are yours.",
+   "highLevel": [
+    "“Two halves. Event-driven pipelines on AWS — Kinesis, Lambda, S3, [the event source] — designed for at-least-once delivery, because duplicates are a when, not an if: idempotent handling keyed on event id so redelivery is a no-op, ordering only within a partition key, poison events dead-lettered with payload preserved, structured counts reconciling events in, processed, and dead-lettered. And mentoring juniors on pipeline design, Airflow dependencies, and debugging from logs — [one concrete example]. Same skill both halves: making systems, and reasoning, legible.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“Alongside the batch work, I worked on event-driven pipelines on AWS: events landing through Kinesis, Lambda functions processing them, S3 as the durable store. [Name the event source and what the events represented.] The batch world asks 'did the nightly job run'; the event world asks 'what happens to this event, right now, and what if it arrives twice or out of order' — different failure modes, same discipline.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task on the pipeline side was processing that was safe under redelivery: Kinesis and Lambda are at-least-once, so duplicates are a when, not an if. On the people side, I mentored junior engineers on pipeline design, Airflow dependencies, and debugging from logs.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“The design rules: idempotent handling keyed on the event id, so a redelivered event is a no-op rather than a double-count. Ordering only assumed within a partition key, never globally, because Kinesis guarantees order per shard, not across shards. Failures routed to a dead-letter path with the original payload preserved, so a poison event doesn't block the stream and isn't silently dropped. And structured logging with counts, because 'the Lambda ran' is not observability — events in, events processed, events dead-lettered, reconciled. For mentoring, the method was the same as the pipelines: make the reasoning explicit — counts at every stage, read the logs before the code, state the grain before the query. [One concrete example: the person, the problem, what they do differently now.]”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Event pipelines that survive redelivery and poison events without losing data or double-counting, and juniors who debug from evidence — counts and logs — instead of guessing. Both halves are the same skill: making systems, and reasoning, legible.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Kinesis mechanics you must be able to say cold",
+     "paragraphs": [
+      "“Kinesis Data Streams: producers write records with a partition key; the key hashes to a shard; order is guaranteed within a shard and meaningless across shards. Throughput is per-shard — roughly 1 MB/s or 1,000 records/s in, 2 MB/s out per shard — so capacity planning is shard math, and a hot partition key is a hot shard no matter how many shards you bought. Retention is replay: records stay for the retention window, so a consumer bug is recoverable by re-reading, which is the streaming version of landing raw.”",
+      "“Lambda as the consumer: event source mapping polls shards and invokes with batches. Batch size and window trade latency against efficiency and against blast radius — one poison record in a batch can fail the whole batch unless you handle partial batch failures and report only the failed items for retry. That's the detail that separates 'used Lambda with Kinesis' from operated it: partial batch response, bisect-on-error, maximum retry attempts, and a dead-letter destination so exhausted records land somewhere inspectable with payload intact.”"
+     ]
+    },
+    {
+     "heading": "Correctness under at-least-once",
+     "paragraphs": [
+      "“At-least-once delivery plus retries means duplicates, and out-of-order across shards means stale events can arrive after fresh ones. So the sink has to be idempotent: dedupe on event id, or merge with a staleness guard — only apply if newer than what's stored, the same guard as the CDC merge pattern. Effectively-once is engineered at the sink; nobody upstream gives it to you.”",
+      "“S3's role is the durable landing: raw events persisted so processing is replayable and auditable, partitioned by date and source so reprocessing is scoped, not total. The batch and streaming worlds meet there — land raw, process idempotently, count everything — which is why I describe this bullet as the same discipline at a different latency.”"
+     ]
+    },
+    {
+     "heading": "Mentoring: what you actually taught",
+     "paragraphs": [
+      "“The mentoring content was concrete: pipeline design as stage discipline — land, transform, validate, deliver, counts at every stage. Airflow dependencies as explicit contracts — a task depending on another task's success versus depending on data actually being present and validated, and why the second is the real dependency. Debugging from logs: read the counts first, localize the stage where numbers break, then read code — evidence before hypotheses, the same order as the amount-mismatch investigation.”",
+      "“[Replace this with your real example before the interview: a junior, a stuck pipeline, what you had them check first, what they found, what they do unprompted now. One specific story beats any list of topics.]”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Lambda consumer: partial batch failure + idempotent sink",
+     "lang": "Python · AWS Lambda + Kinesis",
+     "code": "def handler(event, context):\n    failures = []\n    for record in event[\"Records\"]:\n        try:\n            payload = decode(record[\"kinesis\"][\"data\"])\n            # Idempotent sink: redelivery of this event_id is a no-op.\n            # Staleness guard: never let an old event overwrite newer state.\n            upsert_if_newer(\n                key=payload[\"event_id\"],\n                updated_at=payload[\"event_time\"],\n                payload=payload,\n            )\n        except Exception:\n            log.exception(\"record failed\", event_id=record[\"eventID\"])\n            failures.append({\"itemIdentifier\": record[\"kinesis\"][\"sequenceNumber\"]})\n    # Report ONLY the failures for retry; the rest of the batch\n    # is checkpointed. One poison record must not replay the batch.\n    return {\"batchItemFailures\": failures}",
+     "explain": [
+      "batchItemFailures is the operated-it detail: without partial batch response, one bad record retries the whole batch and duplicates everything in it.",
+      "upsert_if_newer is the CDC staleness guard in streaming clothes — same pattern, different latency. Say that sentence; it connects your bullets."
+     ]
+    },
+    {
+     "title": "Count at every stage; failure stops the delivery",
+     "lang": "Python · Airflow validation task",
+     "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
+     "explain": [
+      "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
+      "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
+      "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Event-driven + mentoring — exact details",
+    "numbers": [
+     "Kinesis per shard: ~1 MB/s or 1,000 records/s in, 2 MB/s out; order guaranteed per shard only.",
+     "Delivery semantics: at-least-once; duplicates and cross-shard reordering are normal."
+    ],
+    "names": [
+     "Partition key → shard; hot key = hot shard",
+     "Lambda event source mapping, batch size/window, partial batch failures (batchItemFailures)",
+     "Dead-letter destination with payload preserved; retention = replay",
+     "Idempotent sink: dedupe on event_id, staleness guard on event_time"
+    ],
+    "steps": [
+     "Land raw events durably (S3), partitioned for scoped replay.",
+     "Process idempotently; assume redelivery.",
+     "Partial batch failure reporting; poison events to DLQ, never blocking, never dropped silently.",
+     "Counts reconciled: in = processed + dead-lettered.",
+     "Mentoring method: counts first, logs before code, grain before query."
+    ],
+    "probes": [
+     {
+      "q": "Why Kinesis over Kafka / SQS?",
+      "a": "“[Your actual reason — AWS-native fit, team standard, ordering-per-key requirement.] The honest frame: Kinesis when you're AWS-native and per-key ordering with replay retention fits; Kafka when you need the ecosystem, longer retention economics, or multi-consumer fan-out at scale; SQS when it's a work queue, not a stream — no ordering or replay semantics needed. I can defend the trade space; the choice was [yours/the team's] for [reason].”"
+     },
+     {
+      "q": "What latency did this actually achieve?",
+      "a": "Fill it: [event-to-queryable latency, batch window settings]. If you don't know, say what the requirement was and that batching was tuned to it — don't invent a p99."
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Tell me about a junior you mentored who was struggling.",
+     "a": "Needs your real example — structure it STAR: their situation, what you had them do differently (counts/logs/grain), the result, what they do unprompted now. Do not invent a person. If mentoring was informal, say so plainly and give the most concrete instance you have."
+    },
+    {
+     "q": "'Worked on' vs 'built' — which was it?",
+     "a": "The generic resume says 'worked on', the Databricks version says 'built'. Know your actual scope and answer it precisely — which parts were yours (consumer logic, DLQ handling, sink) versus inherited (stream provisioning, producer side). Precision about scope is what makes the rest believable."
+    }
+   ],
+   "related": [
+    {
+     "id": "spark-kafka-partitions",
+     "label": "Kafka/Kinesis partitioning"
+    },
+    {
+     "id": "pipe-backpressure-dlq",
+     "label": "Backpressure and DLQs"
+    },
+    {
+     "id": "design-lambda-kappa",
+     "label": "Lambda vs Kappa architecture"
+    },
+    {
+     "id": "py-structured-logging",
+     "label": "Structured logging"
+    }
+   ]
+  },
+  {
+   "id": "resume-medallion",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Medallion-style layers: bronze/silver in Databricks, gold in Snowflake",
+   "bullet": "Worked with bronze and silver layers in Databricks in dev and test environments, with the gold layer built in Snowflake.",
+   "appearsIn": "Databricks resume only",
+   "readiness": "deep",
+   "highLevel": [
+    "“Medallion-style, and I say ‘style’ deliberately: bronze raw and replayable, silver parsed, typed, deduped, conformed, gold business-ready marts — bronze and silver in Databricks across dev and test, gold in Snowflake where consumers and dbt lived. The point people get wrong: layers are not environments. Dev, test, and prod each contain bronze, silver, and gold. The claims pipeline is the concrete instance — VARIANT landed raw, staging extracted typed columns, marts served — sixty minutes to fifteen at 250 GB a day.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“The platform was multicloud and split by layer: bronze and silver in Databricks — raw landed data and the conformed, typed layer — worked in dev and test environments there, with the gold layer, the business-ready serving models, built in Snowflake where the consumers and the dbt project lived.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was working within that split without blurring it: each layer with a contract, and — the point people most often get wrong — layers are not environments. Bronze is not dev and gold is not prod. Every environment has its layers; dev, test, and prod each contain bronze, silver, and gold. Confusing the two axes is how test data ends up in a production table.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Bronze: landed as-is, faithful to source, replayable. Silver: parsed, typed, deduped, conformed — the extract-once discipline, one governed definition per field. Gold: business-ready marts in Snowflake, grain declared, measures additive, tests and reconciliation gates before delivery. The claims pipeline is the concrete instance: VARIANT JSON landed raw, staging extracted typed columns, marts and dynamic tables served consumers — sixty minutes to about fifteen as volume went 80 to 250 GB a day.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“I'd call it Medallion-style deliberately: the layering discipline is the substance, and I'd rather describe the contracts precisely than claim a textbook implementation or governance tooling I didn't run. The names matter less than the rule — raw is faithful, silver is governed, gold is trusted, and nothing skips a layer.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Two axes: layers versus environments",
+     "paragraphs": [
+      "“The sentence that carries this bullet: layers exist inside every environment. Dev has bronze, silver, gold. Test has bronze, silver, gold. Prod has bronze, silver, gold. The layer axis answers 'how governed is this data'; the environment axis answers 'who may see it and what breaks if it's wrong'. Teams that collapse the axes — bronze means dev, gold means prod — end up promoting data by moving it between layers, which destroys the replay property of bronze and the trust property of gold in one move.”",
+      "“Promotion is code moving across environments, not data moving across layers. The same dbt project, the same Databricks jobs, deployed dev to test to prod, each environment rebuilding its own layers from its own landed raw. That's what CI/CD means for data: the transformation is versioned and promoted; the data is regenerated.”"
+     ]
+    },
+    {
+     "heading": "The contract per layer",
+     "paragraphs": [
+      "“Bronze contract: faithful and replayable. Land what the source sent, add lineage — source file, load timestamp — transform nothing. If silver logic has a bug, bronze is how you recover without the source. Silver contract: governed. Typed columns, deduped on the key keeping latest, conformed definitions, tests on keys — this is where the silent-NULL guard lives, where money becomes DECIMAL and stays DECIMAL. Gold contract: trusted and business-shaped. Declared grain, additive measures, reconciliation before delivery, freshness a consumer can rely on.”",
+      "“Nothing skips a layer, and consumers read gold. The failure mode that rule prevents: a dashboard querying bronze JSON directly because it was faster to write — and now that dashboard re-parses VARIANT per query, defines provider_id its own way, and breaks silently when the source renames a field. That was literally the claims problem before staging: fifteen consumers each doing silver's job badly.”"
+     ]
+    },
+    {
+     "heading": "Why the split across Databricks and Snowflake",
+     "paragraphs": [
+      "“The split followed the workloads. Databricks and Spark for the heavy transformation side — the shipment job, nested JSON flattened by grain, the kind of wide, shuffle-heavy work Spark is built for. Snowflake for serving: gold marts, dynamic tables, the dbt project, and the client deliveries with their validation gates. Multicloud wasn't a slogan; each platform did the layer it was best at, and my work crossed both — which is also why I can describe the boundary honestly instead of claiming one platform did everything.”",
+      "“What I won't claim: Unity Catalog governance or a textbook lakehouse build that I didn't run. 'Medallion-style' is the accurate phrase — layering discipline with contracts, implemented across Databricks and Snowflake. Precision about what I actually did is worth more than the buzzword.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Layer map: contracts, not just names",
+     "lang": "Architecture · Databricks + Snowflake",
+     "code": "BRONZE  (Databricks)  landed as-is + lineage (source_file, loaded_at)\n                      contract: faithful, replayable, transform NOTHING\nSILVER  (Databricks)  parsed, typed, deduped, conformed\n                      contract: one governed definition per field;\n                      money = DECIMAL; tests on keys (silent-NULL guard)\nGOLD    (Snowflake)   dbt marts + dynamic tables, declared grain,\n                      additive measures, reconciliation gate\n                      contract: trusted, business-shaped, consumers read HERE\n\nENVIRONMENTS are the other axis: dev / test / prod EACH contain\nbronze + silver + gold. Promotion = code moves, data regenerates.\nBronze is not dev. Gold is not prod.",
+     "explain": [
+      "Draw the two axes if there's a whiteboard: layers vertical, environments horizontal. That one diagram answers half the follow-ups.",
+      "The claims pipeline maps onto it directly — raw VARIANT bronze, typed staging silver, marts/dynamic tables gold. Use it as the concrete instance."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Medallion-style — exact details",
+    "numbers": [
+     "Claims instance: about 80 → 250 GB/day, roughly 60 → about 15 minutes after silver-layer extraction.",
+     "Shipment instance on the Databricks side: over 2 hours → about 40 minutes."
+    ],
+    "names": [
+     "Bronze / silver / gold contracts; layers ≠ environments",
+     "Databricks (bronze, silver; dev/test work) + Snowflake (gold, dbt, dynamic tables)",
+     "Say “Medallion-style” — do not claim Unity Catalog governance"
+    ],
+    "steps": [
+     "Bronze: land faithful + lineage, transform nothing.",
+     "Silver: parse once, type, dedupe, conform, test keys.",
+     "Gold: declared grain, additive measures, reconciliation gate.",
+     "Promote code across environments; regenerate data per environment."
+    ],
+    "probes": [
+     {
+      "q": "Isn't Medallion just staging/intermediate/marts with marketing names?",
+      "a": "“Substantially, yes — and I'll say so. The value isn't the names, it's the contracts: faithful raw, governed silver, trusted gold, nothing skipping a layer, consumers reading gold only. dbt's staging/intermediate/marts is the same discipline inside one warehouse. I use whichever vocabulary the team uses and defend the contracts either way.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Did you use Unity Catalog / Delta Lake governance features?",
+     "a": "Answer only what's true. On record: no Unity Catalog governance claim. “The layering discipline is what I ran; I won't claim governance tooling I didn't operate. If the role needs it, the concepts transfer — catalog, lineage, access control per layer — but I'd be learning your implementation, and I'd rather tell you that now.”"
+    },
+    {
+     "q": "Why not gold in Databricks too? Why split platforms?",
+     "a": "“Workload fit and where consumers already were: Spark for shuffle-heavy transformation, Snowflake + dbt for serving and delivery gates. Splitting has a cost — data movement across the boundary, two security models — and I'd name that cost unprompted. Consolidation is a legitimate question; the answer depends on where the consumers and the spend already are.” [Add the actual reason if you know it.]"
+    }
+   ],
+   "related": [
+    {
+     "id": "model-medallion",
+     "label": "Medallion architecture"
+    },
+    {
+     "id": "pipe-orchestration-roles",
+     "label": "Orchestration roles"
+    },
+    {
+     "id": "model-star-vs-obt",
+     "label": "Star schema vs one big table"
+    }
+   ]
+  },
+  {
+   "id": "resume-terraform",
+   "role": "Senior Data Engineer — current role · 10/2021–Present as printed",
+   "title": "Terraform AWS provisioning (Glue, EC2, S3, VPC) — honest scope",
+   "bullet": "Provisioned AWS infrastructure with Terraform (IaC) — Glue jobs/crawlers and EC2, S3 buckets, and VPC/security-group configuration, reusing an existing IAM role — for repeatable, version-controlled setup across environments.",
+   "appearsIn": "Databricks resume only",
+   "readiness": "verify",
+   "verify": "Scope is the story here: provisioning with an existing IAM role, mainly Glue/EC2. Know before the interview: state backend (S3 + lock?), workspaces vs separate state per environment, and one thing Terraform broke or surprised you with. Do not claim IAM policy design or VPC architecture you didn't do.",
+   "highLevel": [
+    "“AWS infrastructure — Glue jobs and crawlers, EC2, S3, VPC and security-group configuration — provisioned with Terraform so environments match instead of drifting through console clicks. Precise scope: I reused an existing IAM role and mainly provisioned Glue and EC2 with supporting storage and network config; IAM policy design wasn't my claim. Workflow: declare in HCL, plan to see the diff, apply to converge, variables per environment so dev, test, and prod are the same code with different inputs. Changes reviewable as diffs, not console archaeology.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“The AWS side of the platform — Glue jobs and crawlers, EC2, S3 buckets, VPC and security-group configuration — needed to exist identically across environments, and clicking through the console per environment guarantees drift. So it was provisioned with Terraform: infrastructure as code, version-controlled, reviewable.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was provisioning that infrastructure repeatably. I'll be precise about scope: I reused an existing IAM role rather than designing IAM policy, and the work was mainly Glue and EC2 with the supporting S3 and network configuration. Provisioning correctly and repeatably was the job; platform architecture was not my claim.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“The workflow is the discipline: declare resources in HCL, terraform plan to see the diff before anything changes, apply to converge reality to the declaration, state tracking what exists so the next plan is a true diff. Variables per environment so dev, test, and prod are the same code with different inputs — the same promotion principle as the data layers: code moves, environments regenerate. Security groups declared explicitly: which ports, from which sources, nothing opened by hand and forgotten.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Repeatable, version-controlled setup across environments, with changes reviewable as diffs instead of console archaeology. And the honest boundary: I can provision and operate this layer; IAM policy design and deep VPC architecture are areas I'd describe as adjacent, not mine.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Why IaC, in one failure story",
+     "paragraphs": [
+      "“Console-provisioned infrastructure drifts silently. Someone opens a security group port to debug, means to close it, doesn't. A Glue crawler in prod has a setting dev doesn't, and the job behaves differently in exactly the environment where you can't afford surprises. Nobody knows what exists, so nobody dares change anything. Terraform's answer is declarative: the code is the desired state, plan shows the diff between desired and actual, apply converges them, and the state file is the record of what Terraform believes exists.”",
+      "“The review property matters as much as the automation: an infrastructure change becomes a pull request with a plan output attached — here's exactly what will be created, modified, destroyed — instead of a console session nobody witnessed. Destroy in a plan is the word that focuses reviewers, correctly.”"
+     ]
+    },
+    {
+     "heading": "What I provisioned, precisely",
+     "paragraphs": [
+      "“Glue jobs and crawlers — the ETL and catalog-discovery layer. EC2 instances where compute needed to be a machine rather than a service. S3 buckets for landing and storage, with the configuration declared rather than clicked. VPC and security-group configuration so the network shape was code: subnets, which traffic is allowed from where. And the IAM role was existing — reused, passed in — which I'll state plainly because claiming I designed least-privilege IAM policy would be exactly the kind of inflation that unravels in a deep dive.”",
+      "“Per-environment repeatability came from variables: same modules and resources, environment-specific inputs — names, sizes, network ranges. Dev, test, prod as instances of one declaration. When an environment needed rebuilding, it was an apply, not a week of console work and forgotten settings.”"
+     ]
+    },
+    {
+     "heading": "State, and the sharp edges",
+     "paragraphs": [
+      "“State is the part to respect. Terraform's state file maps declarations to real resource IDs; lose it or corrupt it and Terraform no longer knows what it manages. Remote state with locking is the team-grade setup — [confirm yours: S3 backend with DynamoDB lock, or other] — because two applies racing on one state is how infrastructure gets into a condition nobody can explain. Secrets don't belong in state or code; they belong in a secrets manager, referenced, not declared.”",
+      "“The other sharp edge is drift in the other direction: manual console changes that the next plan wants to revert. The discipline is that the code wins — if it isn't in Terraform, it doesn't exist, and emergency console changes get codified immediately after or they get reverted by the next apply. That's a social contract as much as a technical one.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "The shape: declare, plan, apply — per environment",
+     "lang": "Terraform HCL · reference pattern",
+     "code": "# variables per environment: same code, different inputs\nvariable \"env\"        { type = string }          # dev | test | prod\nvariable \"iam_role\"   { type = string }          # existing role, reused\n\nresource \"aws_s3_bucket\" \"landing\" {\n  bucket = \"claims-landing-${var.env}\"\n}\n\nresource \"aws_glue_job\" \"ingest\" {\n  name     = \"ingest-${var.env}\"\n  role_arn = var.iam_role        # reused, not designed here\n  command {\n    script_location = \"s3://${aws_s3_bucket.landing.id}/scripts/ingest.py\"\n    python_version  = \"3\"\n  }\n}\n\nresource \"aws_security_group\" \"workers\" {\n  name   = \"workers-${var.env}\"\n  vpc_id = var.vpc_id\n  # explicit ingress/egress rules declared here —\n  # nothing opened by hand in the console and forgotten\n}\n\n# workflow: terraform plan  (review the diff, esp. \"destroy\")\n#           terraform apply (converge reality to declaration)",
+     "explain": [
+      "Point at role_arn = var.iam_role and say the scope sentence out loud: reused existing role. Volunteering the boundary builds more trust than the bullet alone.",
+      "Plan-before-apply and destroy-in-plan are the operated-it details. Name your state backend when probed — fill that slot first."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Terraform — exact details",
+    "numbers": [
+     "Provisioned: Glue jobs/crawlers, EC2, S3 buckets, VPC/security-group configuration.",
+     "IAM role: existing, reused. Not designed by me — say it before they ask."
+    ],
+    "names": [
+     "HCL, terraform plan / apply, state file, remote backend + locking [confirm yours]",
+     "Variables per environment; same code, different inputs",
+     "Drift: code wins; console changes get codified or reverted"
+    ],
+    "steps": [
+     "Declare resources in HCL; environment differences as variables.",
+     "Plan, review the diff — especially destroy — then apply.",
+     "State tracks reality; remote + locked for team use.",
+     "Secrets referenced from a manager, never declared in code/state."
+    ],
+    "probes": [
+     {
+      "q": "Where was state stored? How was locking handled?",
+      "a": "Fill before the interview: [backend, locking mechanism, who else applied]. If it was local state, say so and describe what you'd change for a team — remote backend, lock, state versioning. Knowing why local state is a liability is most of the answer."
+     },
+     {
+      "q": "Did you write Terraform modules?",
+      "a": "Answer as it was. If you consumed modules or wrote flat resources, say that; the defensible claim is repeatable provisioning across environments, not module authorship. [Confirm which.]"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Design me a VPC: subnets, NAT, endpoints — go.",
+     "a": "Don't bluff architecture you didn't do. “I configured VPC and security-group resources in Terraform within an existing network design; greenfield VPC architecture — CIDR planning, NAT strategy, VPC endpoints for S3/Glue — is adjacent to my experience, not the center of it. I can reason about it: private subnets for workers, endpoints to keep S3 traffic off the NAT, security groups least-privilege per tier. But I'd be reasoning, not recounting, and you should know the difference.”"
+    },
+    {
+     "q": "Terraform apply wants to destroy and recreate a bucket with data in it. What do you do?",
+     "a": "“Stop. Read the plan for why — usually a changed argument that forces replacement, like a name. Options: revert the argument, use moved/import blocks to re-map state instead of recreating, or lifecycle prevent_destroy on data-bearing resources so this plan can't even propose it silently. The plan output is the safety system; the discipline is never applying past a destroy you can't explain.”"
+    }
+   ],
+   "related": [
+    {
+     "id": "pipe-cicd-data",
+     "label": "CI/CD for data pipelines"
+    },
+    {
+     "id": "design-access-control",
+     "label": "Access control design"
+    }
+   ]
+  },
+  {
+   "id": "resume-glue-redshift",
+   "role": "Data Engineer — biotech/pharma via consulting · 03/2021–10/2021 as printed",
+   "title": "3 TB JSON S3 → Redshift as Parquet (Glue + Lambda), reporting time −90%",
+   "bullet": "Engineered ETL pipelines to transform 3TB of JSON data from S3 to Redshift as Parquet using AWS Glue and Lambda, reducing reporting time by 90%.",
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "The 90% needs its baseline before anyone asks: reporting time from what to what, which reports, measured how. Also: was 3 TB total volume or per run, and what triggered Lambda vs Glue. Fill those three slots; mechanism below is ready.",
+   "highLevel": [
+    "“Three terabytes of JSON in S3, reporting paying JSON-parsing and full-scan costs on every run. I built ETL with Glue and Lambda transforming it to Parquet — typed columns, columnar layout, partitioned on report filters so scans prune — then COPY-loaded into Redshift tables designed around the reporting joins. Reporting time down 90%, from [baseline] to [result] on [which reports]. Mechanism: stop parsing JSON per report and read only the columns and partitions each report needs. Parse once at the boundary.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“The data was 3 TB of JSON in S3, and reporting ran against it in a shape that made every report pay JSON parsing and full-scan costs. [Name the data domain in one clause.] Reports were slow enough to shape behavior — people avoided running them, or ran them and waited.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was the ETL: transform that JSON into Parquet and load it into Redshift so reporting ran against a columnar warehouse instead of raw files. Glue for the transformation, Lambda in the pipeline for [triggering / lightweight processing — confirm which].”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“The transformation is where the win is designed. JSON to Parquet: typed columns instead of nested text, columnar layout so a report touching five columns reads five columns, compression because columnar data compresses. Partitioned by the columns reports actually filter on, so scans prune instead of reading everything. Then load into Redshift with COPY from S3 — the bulk path, parallel across slices — into tables whose sort and distribution keys match the reporting joins and filters, because in Redshift physical design is query performance. [Confirm: sort/dist choices you made.]”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Reporting time down 90% — from [baseline] to [result], measured on [which reports]. The mechanism is no mystery: stop parsing JSON per report, read only the columns and partitions the report needs, and let a columnar warehouse do what it's built for. Same lesson as the claims pipeline, earlier in my career: parse once at the boundary.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Why JSON in S3 is a reporting trap",
+     "paragraphs": [
+      "“JSON is a transport format being asked to be an analytical one. Every report parses text, navigates nesting, infers types — per row, per query, forever. There's no column pruning because there are no columns; a report needing three fields reads whole records. There's no statistics-based skipping because the engine doesn't know what's in the files without opening them. At 3 TB, those per-query costs are the reporting time.”",
+      "“Parquet fixes the format layer: columnar storage with types, per-column compression and encoding, min/max statistics per row group so engines skip what can't match the filter. The transformation pays the parse cost once, at ETL time, and every report after that reads typed columns. That's the entire economic argument, and it's the same one as VARIANT-to-staging in Snowflake — I learned it here first.”"
+     ]
+    },
+    {
+     "heading": "Glue, Lambda, and who does what",
+     "paragraphs": [
+      "“Glue is managed Spark: the transformation job reads JSON from S3, applies the schema — flatten what's nested, cast what's typed, partition by the reporting filter columns — and writes Parquet back to S3, cataloged so the schema is discoverable. Lambda's role in a pipeline like this is the lightweight glue around the heavy job: reacting to file arrival, triggering or orchestrating steps, small validations — work that's event-shaped and short, not 3 TB of transformation. [State your actual split.] Knowing which tool does the heavy lifting and which does the triggering is the architecture answer.”",
+      "“Partitioning deserves precision: partition by what reports filter on — typically date — at a granularity that prunes without exploding file count. Too coarse and pruning doesn't help; too fine and you drown in small files, each with overhead, and the metadata becomes the bottleneck. File sizing is the same trade: large enough to amortize overhead, small enough to parallelize.”"
+     ]
+    },
+    {
+     "heading": "Redshift physical design is the other half",
+     "paragraphs": [
+      "“Loading is COPY from S3, parallel into slices — never row-by-row inserts, which defeat the architecture. Then physical design: distribution key chosen so the big reporting joins co-locate rows on the same slice instead of redistributing across the cluster; sort key on the dominant filter columns so zone maps skip blocks. Get those wrong and Redshift is an expensive place to store Parquet; get them right and reports touch a fraction of the data.”",
+      "“And the measurement honesty: 90% reporting time reduction means [baseline → result on named reports]. I'd rather give the two numbers than the percentage, because percentages without baselines are marketing. The mechanism attribution is clean though: format, pruning, and physical design, in that order.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Glue transform: JSON → partitioned Parquet",
+     "lang": "PySpark · AWS Glue (reference pattern)",
+     "code": "from pyspark.sql import functions as F\n\nraw = spark.read.json(\"s3://bucket/raw/\")          # 3 TB of JSON\ntyped = (\n    raw\n    .select(\n        F.col(\"id\").cast(\"string\").alias(\"id\"),\n        F.to_date(\"event_date\").alias(\"event_date\"),\n        # flatten + cast once, here — never per report\n        F.col(\"payload.amount\").cast(\"decimal(10,2)\").alias(\"amount\"),\n    )\n    .where(F.col(\"event_date\").isNotNull())\n)\n# partition by the reporting filter; coalesce against small files\n(typed.repartition(\"event_date\")\n      .write.mode(\"overwrite\")\n      .partitionBy(\"event_date\")\n      .parquet(\"s3://bucket/parquet/\"))",
+     "explain": [
+      "The cast to decimal(10,2) at transform time is the type-contract move — money typed once at the boundary, same as staging in Snowflake.",
+      "repartition before write is file-size control; partitionBy is pruning. Name your actual partition column when probed."
+     ]
+    },
+    {
+     "title": "Redshift load + physical design",
+     "lang": "Redshift SQL",
+     "code": "create table reporting.fact_events (\n    id          varchar(64),\n    event_date  date,\n    amount      decimal(10,2)\n)\ndistkey (id)              -- co-locate the big join\nsortkey (event_date);     -- zone-map skipping on the report filter\n\ncopy reporting.fact_events\nfrom 's3://bucket/parquet/'\niam_role 'arn:aws:iam::...:role/...'\nformat as parquet;        -- parallel bulk load, never row inserts",
+     "explain": [
+      "distkey/sortkey are the two decisions to narrate: distribution for joins, sort for filters. Confirm your actual keys before claiming these.",
+      "COPY from S3 in parallel across slices is the only sane load path at this volume."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Glue → Redshift — exact details",
+    "numbers": [
+     "3 TB of JSON in S3 [confirm: total or per run]. Reporting time −90%: [baseline → result, which reports].",
+     "Tools: AWS Glue (transform), Lambda ([trigger/lightweight — confirm]), Redshift (reporting), Parquet (format)."
+    ],
+    "names": [
+     "Parquet: columnar, typed, compressed, row-group statistics, partition pruning",
+     "Glue = managed Spark; catalog for schema discovery",
+     "Redshift COPY (parallel), distkey for joins, sortkey + zone maps for filters"
+    ],
+    "steps": [
+     "Read JSON from S3 in Glue; flatten, cast, type once.",
+     "Write partitioned Parquet, file sizes controlled.",
+     "COPY into Redshift tables designed around reporting joins/filters.",
+     "Measure reporting time before/after on the same reports."
+    ],
+    "probes": [
+     {
+      "q": "90% faster — compared to what, exactly?",
+      "a": "The answer must be two numbers and a report name: “[Report X] went from [A] to [B].” Fill it before the interview. If the baseline is genuinely lost, say so and give the mechanism — never let a percentage float without a baseline under pressure."
+     },
+     {
+      "q": "Why Redshift and not Athena on the Parquet?",
+      "a": "“[Your actual reason.] The trade space: Athena is serverless pay-per-scan, great for ad-hoc on S3; Redshift is provisioned columnar with physical design control, better for repeated heavy reporting joins with predictable concurrency. Repeated reporting workload argues warehouse; sporadic exploration argues Athena.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "What did Lambda actually do? 3 TB doesn't fit in Lambda.",
+     "a": "Correct instinct from the interviewer — answer the split crisply: Glue/Spark did the transformation; Lambda did [triggering on S3 arrival / orchestration / small validation]. If Lambda's role was minor, say so. The bullet lists it; your job is to scope it accurately, not inflate it."
+    },
+    {
+     "q": "Schema drift in 3 TB of JSON — how did the job not break weekly?",
+     "a": "“Explicit schema in the transform rather than inference per run, casts that fail or null visibly, and counts reconciled in versus out. Inference on JSON is how a new field type silently changes your table. [Add what actually bit you, if anything did.]”"
+    }
+   ],
+   "related": [
+    {
+     "id": "spark-file-formats",
+     "label": "File formats: Parquet vs JSON"
+    },
+    {
+     "id": "spark-small-files",
+     "label": "Small files problem"
+    },
+    {
+     "id": "design-cost-optimization",
+     "label": "Cost optimization design"
+    }
+   ]
+  },
+  {
+   "id": "resume-databricks-ge",
+   "role": "Data Engineer — biotech/pharma via consulting · 03/2021–10/2021 as printed",
+   "title": "Databricks analytics on 10B+ rows + Great Expectations, errors −75%",
+   "bullet": "Built Databricks workflows for complex analytics on 10B+ rows and added automated data quality checks with Great Expectations, reducing data errors by 75%.",
+   "variants": [
+    "Databricks/Snowflake versions add Delta Lake: “Built Databricks workflows with Spark and Delta Lake for analytics on 10B+ rows, and added data quality checks with Great Expectations, reducing data errors by 75%.”"
+   ],
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "The 75% needs its definition: errors counted how, over what period, caught where. Also what the 10B+ rows were (grain, source) and whether Delta Lake was actually in your stack there. Fill before claiming.",
+   "highLevel": [
+    "“Databricks analytics workflows over 10B+ rows — [grain/source] — where nobody can eyeball output, so correctness has to be automated. I added Great Expectations checks as code in the workflow: keys never null, values in set, row counts in range, distributions sane — tied to observed failure modes, [name yours], with failures stopping or quarantining data before consumers saw it. Data errors down 75% — [definition and period]. Expectations turn ‘we should check that’ into a check that runs every time.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“Databricks workflows running complex analytics over 10B+ rows [grain/source in one clause], with Delta Lake as the table format [confirm]. At that scale nobody eyeballs output — correctness has to be automated or it doesn't exist, and data errors were reaching consumers often enough to matter.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was twofold: the analytics workflows themselves, and automated data quality checks with Great Expectations so errors were caught by the pipeline instead of by whoever consumed the output.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Great Expectations lets you declare expectations as code — this column is never null, these values are in this set, row count is in this range, this distribution looks like yesterday's — and run them as a validation step in the workflow, with results recorded so failures are inspectable, not anecdotal. The checks that matter are the ones tied to observed failure modes: [name yours — null keys, duplicate grain, out-of-range values, volume anomalies]. A failed expectation stops or quarantines before consumers see it, same gate policy as my delivery work: bad data dies in the pipeline.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Data errors down 75% — [definition: errors reaching consumers / failed validations caught pre-release, over what period]. The mechanism isn't magic: expectations turn 'we should check that' into a check that runs every time, including the runs nobody's watching.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "10B+ rows changes what 'checking' means",
+     "paragraphs": [
+      "“At 10B+ rows, validation has to be aggregate and pushdown-friendly: counts, null rates, distinct counts, min/max, distribution summaries — computed in Spark alongside the transformation, not sampled by hand. Sampling has its place for exploration, but a quality gate that samples can miss exactly the rare corruption that matters — the one bad partition, the one duplicated load. Aggregate checks over the full data are cheap relative to the analytics job itself; that's the economic argument for running them every time.”",
+      "“Delta Lake underneath matters for the same reason: ACID transactions on the table, schema enforcement so a malformed write fails instead of corrupting, time travel so a bad load is recoverable to the previous version instead of a restore project. [Confirm Delta was yours to claim.] Quality checks tell you something's wrong; the table format determines whether wrong is recoverable.”"
+     ]
+    },
+    {
+     "heading": "Great Expectations as declared contracts",
+     "paragraphs": [
+      "“The Great Expectations model: an expectation suite is a set of assertions about a dataset, versioned as code, run by a checkpoint in the workflow, producing validation results you can inspect and trend. Expect column values to not be null. Expect the grain combination to be unique. Expect row count between bounds derived from history. Expect value distributions within tolerance of a baseline. Each expectation should trace to a failure you've seen or a contract a consumer depends on — expectations written from imagination become noise, and noisy gates get bypassed.”",
+      "“Where checks run matters as much as what they check: on the way in, so bad source data is quarantined before it contaminates silver; and on the way out, so the analytics output consumers read has passed its contract. Inbound checks blame the source with evidence; outbound checks protect the consumer regardless of whose fault it is.”"
+     ]
+    },
+    {
+     "heading": "The 75%, stated honestly",
+     "paragraphs": [
+      "“Reducing data errors by 75% — the defensible version of that sentence names the numerator: [errors reaching consumers per month before versus after / incidents / failed downstream reports]. Automated checks reduce escaped errors by catching them earlier; they don't reduce source errors, and conflating the two is how quality metrics become fiction. What I can defend mechanically: every check runs every run, failures block or quarantine with results recorded, and the failure modes that used to escape are now named expectations.”",
+      "“That's the same philosophy as the dbt tests and delivery gates later in my career — Great Expectations was where I learned that quality is a mechanism, not vigilance. The tools changed; the principle didn't.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Expectation suite as code, run as a gate",
+     "lang": "Python · Great Expectations (reference pattern)",
+     "code": "import great_expectations as gx\n\nsuite = gx.ExpectationSuite(name=\"analytics_output\")\nsuite.add_expectation(gx.expectations.ExpectColumnValuesToNotBeNull(\n    column=\"id\"))                                   # key integrity\nsuite.add_expectation(gx.expectations.ExpectCompoundColumnsToBeUnique(\n    column_list=[\"id\", \"event_date\"]))              # grain\nsuite.add_expectation(gx.expectations.ExpectTableRowCountToBeBetween(\n    min_value=expected_min, max_value=expected_max))  # volume sanity\nsuite.add_expectation(gx.expectations.ExpectColumnValuesToBeBetween(\n    column=\"amount\", min_value=0, max_value=amount_cap))  # range\n\nresult = checkpoint.run()   # in the Databricks workflow, before publish\nassert result.success, \"quality gate failed — output not published\"",
+     "explain": [
+      "Each expectation maps to a failure mode: null keys, duplicate grain, volume anomaly, out-of-range measure. Name your actual suites' checks when probed.",
+      "The assert is the gate policy: failed validation means not published. Results recorded either way, so failures trend instead of evaporating."
+     ]
+    },
+    {
+     "title": "Delta Lake: why the format is part of quality",
+     "lang": "PySpark · Delta Lake",
+     "code": "# schema enforcement: a malformed write fails, not corrupts\n(df.write.format(\"delta\")\n   .mode(\"append\")\n   .option(\"mergeSchema\", \"false\")\n   .saveAsTable(\"silver.events\"))\n\n# bad load? time travel to the previous version instead of\n# a restore project\nspark.read.format(\"delta\").option(\"versionAsOf\", prev_version) \\\n     .table(\"silver.events\")",
+     "explain": [
+      "Only claim Delta specifics you actually used. The concepts to narrate: ACID, schema enforcement, time travel as recoverability."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Databricks + Great Expectations — exact details",
+    "numbers": [
+     "10B+ rows [grain/source — fill]. Data errors −75%: [definition + period — fill].",
+     "Tools: Databricks, Spark, Delta Lake [confirm], Great Expectations."
+    ],
+    "names": [
+     "Expectation suite, checkpoint, validation results",
+     "Aggregate checks at scale: null rate, distinct grain, row-count bounds, distribution tolerance",
+     "Inbound quarantine + outbound publish gate"
+    ],
+    "steps": [
+     "Declare expectations from observed failure modes, versioned as code.",
+     "Run checkpoint in the workflow before publish.",
+     "Failure blocks/quarantines with results recorded.",
+     "Trend failures; new failure mode becomes a new expectation."
+    ],
+    "probes": [
+     {
+      "q": "Great Expectations vs dbt tests — you claim both on this resume?",
+      "a": "“Different layers, same principle. Great Expectations in the Databricks/Spark world, validating datasets in workflows; dbt tests in the Snowflake transformation layer, validating models. Both are declared contracts run as gates. I'd pick per stack, not per fashion — the mechanism matters, the logo doesn't.”"
+     },
+     {
+      "q": "How do you set row-count bounds without false alarms?",
+      "a": "“From history with tolerance for legitimate variation — day-of-week, growth trend — and severity split: wild deviations block, mild drift warns. Bounds set from imagination alarm constantly and get bypassed; bounds set from observed distribution catch real breaks. [Say how yours were set.]”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "75% fewer errors — or 75% more errors caught? Those are opposite claims.",
+     "a": "Know which one your number is before the interview and say it in one sentence with the definition. If it's escaped errors down, say what counted as an escape. If you can't reconstruct the definition, downgrade the claim verbally to the mechanism — automated gates catching named failure modes — rather than defending a number you can't define."
+    },
+    {
+     "q": "10B+ rows — per table, per job, cumulative?",
+     "a": "Fill it: [which dataset, what grain, how often the workflow ran]. '10B+ rows' without grain is a vanity metric and a good interviewer will treat it as one; with grain and cadence it's a scale claim you can defend."
+    }
+   ],
+   "related": [
+    {
+     "id": "design-data-quality",
+     "label": "Data quality system design"
+    },
+    {
+     "id": "spark-table-formats",
+     "label": "Table formats: Delta/Iceberg"
+    },
+    {
+     "id": "pipe-dbt-tests-deep",
+     "label": "dbt tests in depth"
+    }
+   ]
+  },
+  {
+   "id": "resume-alteryx-spark",
+   "role": "Data Science Engineer (contract) — grocery retail · 03/2020–12/2020 as printed",
+   "title": "Alteryx → Spark migration: 15 TB GCS → BigQuery, +25% throughput, −40% cost",
+   "bullet": "Modernized ETL by migrating from Alteryx to Spark via Dataproc and Cloud Functions, processing 15TB from Google Cloud Storage to BigQuery with 25% improved throughput and 40% cost reduction.",
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "Baselines again: throughput from what to what, cost of what (Alteryx licensing + compute vs Dataproc/BigQuery spend), 15 TB total or per period, and what Cloud Functions actually did. Fill those four; migration mechanism below is ready.",
+   "highLevel": [
+    "“ETL in Alteryx moving 15 TB from Google Cloud Storage to BigQuery had become the bottleneck and cost center, and visual workflows don't version or test like code. I migrated the logic to Spark on Dataproc, Cloud Functions in the orchestration — [confirm role] — translating each workflow's joins, filters, and grain into PySpark and reconciling outputs against Alteryx on the same inputs before cutover. Result: 25% better throughput, 40% lower cost — [baselines]. Plus ETL as code: versioned, reviewable, testable.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“ETL was running in Alteryx — a visual workflow tool — moving data from Google Cloud Storage into BigQuery, 15 TB through the pipelines [confirm period]. Alteryx is fine for analyst-scale workflows; at this volume it was the bottleneck and the cost center, and visual workflows don't version, test, or review like code.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was modernizing that ETL: migrate the logic to Spark on Dataproc, with Cloud Functions in the orchestration [confirm role — triggering on file arrival is the usual shape], landing into BigQuery.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Migration done properly is translation plus verification. Each Alteryx workflow's logic — joins, filters, aggregations, the grain at each step — re-expressed as PySpark, then outputs reconciled against the Alteryx version on the same inputs: row counts, totals, samples of differences, until the new pipeline provably matched the old one. Only then cut over. The performance came from Spark's distributed execution and from writing BigQuery-native shapes — partitioned and clustered on the query patterns — instead of treating BigQuery as a file dump. [Confirm partition/cluster choices.]”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“25% improved throughput and 40% cost reduction — [baselines: throughput A→B; cost = what, compared to what]. And the less measurable win: ETL as code — versioned, reviewable, testable — instead of logic trapped in a visual tool only its author could safely touch.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Why migrate off a visual ETL tool at scale",
+     "paragraphs": [
+      "“Visual ETL tools optimize for authoring speed at small scale. The costs arrive later: logic that can't be diffed or code-reviewed, workflows that run on a licensed server with throughput ceilings, debugging by opening a canvas instead of reading logs and counts. At 15 TB, those costs dominate. Spark on Dataproc flips the model: code in Git, distributed execution that scales by adding workers, ephemeral clusters you pay for while they run instead of a server you pay for while it idles — which is where a chunk of the cost reduction mechanically comes from. [Confirm your cost composition.]”",
+      "“Cloud Functions fit the event-shaped edges: a file lands in GCS, a function fires, the Dataproc job is submitted. Small, stateless, pay-per-invocation — the trigger layer, not the transformation layer. Same division as Lambda beside Glue: functions orchestrate, Spark transforms. [State your actual split.]”"
+     ]
+    },
+    {
+     "heading": "Translation is easy; equivalence is the work",
+     "paragraphs": [
+      "“Anyone can rewrite a workflow in PySpark. The engineering is proving the rewrite is the same pipeline: run both on identical inputs, reconcile row counts at every stage, compare totals on the measures, diff samples where they disagree, and classify every difference — bug in the new code, bug in the old workflow nobody knew about, or legitimate semantic difference like null handling or rounding. That classification list is the migration's real deliverable; the cutover is an anticlimax after it.”",
+      "“Grain discipline is what makes reconciliation possible: if you can't state one-row-per-what at each stage of the old workflow, you can't verify the new one. Alteryx canvases often hide grain changes inside join and summarize tools; making them explicit in Spark code is both the migration work and the documentation the old system never had.”"
+     ]
+    },
+    {
+     "heading": "BigQuery landing shape and the numbers",
+     "paragraphs": [
+      "“Landing in BigQuery isn't the finish line; shape is. Partition by the date column queries filter on, cluster by the high-cardinality filter/join columns, and BigQuery scans a fraction of the table per query — which is both the throughput story on the query side and the cost story, since BigQuery charges by bytes scanned. Load via the native path from GCS rather than streaming inserts where batch suffices; streaming has its place and its price.”",
+      "“The numbers, stated with baselines: throughput [A → B, +25%], cost [what counted, −40%]. Percentages without baselines are marketing; with baselines they're engineering results. And the durable win outlasts both numbers: the ETL became code the team could review, test, and change without fear.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Alteryx workflow → PySpark, with reconciliation",
+     "lang": "PySpark · Dataproc → BigQuery (reference pattern)",
+     "code": "from pyspark.sql import functions as F\n\nsrc = spark.read.parquet(\"gs://bucket/raw/\")   # 15 TB through GCS\nout = (\n    src.filter(F.col(\"status\") == \"active\")          # Alteryx Filter\n       .join(dim, \"store_id\", \"left\")                # Alteryx Join\n       .groupBy(\"store_id\", \"event_date\")            # Alteryx Summarize\n       .agg(F.sum(\"amount\").alias(\"total_amount\"),\n            F.count(\"*\").alias(\"txn_count\"))\n)\n# Equivalence gate BEFORE cutover: new output vs Alteryx output\n# on identical inputs — counts, totals, sampled diffs.\nassert reconcile(out, alteryx_output), \"migration mismatch — no cutover\"\n\n(out.write.format(\"bigquery\")\n    .option(\"table\", \"project.dataset.fact_daily\")\n    .option(\"partitionField\", \"event_date\")\n    .mode(\"overwrite\").save())",
+     "explain": [
+      "Mapping Alteryx tools to DataFrame ops is the translation story; the reconcile assert is the engineering story. Lead with the second.",
+      "partitionField on write is the BigQuery cost lever — queries prune partitions, bytes scanned drop, bill drops."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Alteryx → Spark — exact details",
+    "numbers": [
+     "15 TB GCS → BigQuery [period — fill]. Throughput +25%: [A → B]. Cost −40%: [what counted].",
+     "Stack: Spark on Dataproc, Cloud Functions [role — fill], BigQuery partitioned/clustered [confirm]."
+    ],
+    "names": [
+     "Ephemeral Dataproc clusters vs always-on licensed server",
+     "Equivalence reconciliation: counts, totals, sampled diffs, difference classification",
+     "BigQuery partition + cluster; bytes-scanned pricing"
+    ],
+    "steps": [
+     "Inventory workflows; state grain at each stage.",
+     "Translate to PySpark; reconcile against Alteryx on identical inputs.",
+     "Classify every difference before cutover.",
+     "Land partitioned/clustered in BigQuery; trigger via Cloud Functions."
+    ],
+    "probes": [
+     {
+      "q": "What did the 40% cost reduction actually consist of?",
+      "a": "Fill the composition: [Alteryx licensing/server retired + compute delta + BigQuery scan savings]. If licensing dominates, say so — retiring a license is a legitimate saving, and naming it is more credible than implying pure engineering efficiency."
+     },
+     {
+      "q": "Why Dataproc Spark instead of Dataflow or BigQuery SQL alone?",
+      "a": "“[Your actual reason.] Trade space: BigQuery SQL if transformations are set-based and data already lands there; Dataflow for streaming/Beam semantics; Spark when logic is complex, iterative, or already Spark-shaped and you want ephemeral batch clusters. The honest answer names the constraint that decided it.”"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "25% throughput improvement is modest for a migration. Why so small?",
+     "a": "Good question to welcome: “Because the bottleneck wasn't only compute — [source read / BigQuery load / workflow serialization — your real answer]. The migration's bigger wins were cost and code-as-ETL. I'd rather report the true 25% with its bottleneck named than inflate it.” Fill the bottleneck before the interview."
+    }
+   ],
+   "related": [
+    {
+     "id": "spark-file-formats",
+     "label": "File formats"
+    },
+    {
+     "id": "design-backfill",
+     "label": "Backfill design"
+    },
+    {
+     "id": "design-cost-optimization",
+     "label": "Cost optimization"
+    }
+   ]
+  },
+  {
+   "id": "resume-ml-features",
+   "role": "Data Science Engineer (contract) — grocery retail · 03/2020–12/2020 as printed",
+   "title": "Features from 900M+ records (dbt) + ML model via Airflow for dashboards",
+   "bullet": "Engineered features from 900M+ records using dbt and deployed a machine learning model through Airflow for weekly stakeholder dashboards.",
+   "appearsIn": "All three resumes",
+   "readiness": "verify",
+   "verify": "Highest-risk bullet on the resume: what model, predicting what, trained on what, evaluated how, and what 'deployed through Airflow' concretely meant (batch scoring into a table feeding dashboards is the likely shape — confirm). Do not let this become a model you can't describe. Fill every slot or downgrade the claim verbally.",
+   "highLevel": [
+    "“Stakeholders needed weekly dashboards driven by a model — [predicting what, for whom] — over features engineered from 900M+ records. My side was the data system: dbt feature models at a declared grain, lookback windows computed as-of the scoring date so features never peek past prediction time, tests on keys and null rates. Airflow ran the weekly build-validate-score-publish cycle, with failed validation stopping publication. The claim I defend hardest is the pipeline discipline around the model; the model itself was [type].”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“Stakeholders needed weekly dashboards driven by a model — [predicting what, for whom, in one clause] — and the raw material was 900M+ records [grain/source]. Features had to be engineered from that history at a consistent grain, refreshed weekly, and the model scored on schedule so dashboards were never stale or silently wrong.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was the data side of that system: feature engineering in dbt, and deploying the model through Airflow — scheduled, gated, and observable like every other pipeline I run, rather than a notebook someone remembered to rerun.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“Features as dbt models: staging typed once, feature models at the declared grain — one row per [entity] per [week] — with aggregations over lookback windows computed as-of the scoring date, because point-in-time correctness is the whole game in feature engineering: a feature that peeks at data after the prediction date inflates offline metrics and fails in production. Tests on keys and null rates, because a feature silently going null is a model silently degrading. Airflow orchestrated the weekly run: build features, validate counts and freshness, score, publish to the dashboard table — with the gate policy that a failed validation stops publication rather than serving stale or broken predictions as if they were current.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“Weekly stakeholder dashboards fed by a scheduled, validated scoring pipeline over features engineered from 900M+ records. [Outcome: who used it, what decision it informed — fill.] The claim I'd defend hardest is the pipeline discipline around the model; the model itself was [type — fill, honestly scoped].”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Feature engineering is data engineering with a leakage trap",
+     "paragraphs": [
+      "“900M+ records sounds like the hard part; it isn't. Aggregation at scale is Spark/BigQuery/dbt doing what they do. The hard part is point-in-time correctness: every feature for a scoring date must be computable from data available at that date. Rolling windows that include the prediction period, joins to dimension tables holding current values instead of as-of values, target-derived aggregates computed over the full history — each leaks future information into training, produces beautiful offline metrics, and collapses in production where the future isn't available.”",
+      "“dbt is a good home for features precisely because they're models: versioned SQL, declared grain, tests, lineage from raw to feature to scoring table. The same definition serves training and scoring, which kills train/serve skew at the root — the classic failure where the notebook computes features one way and production computes them slightly differently, and nobody notices until performance decays.”"
+     ]
+    },
+    {
+     "heading": "Deployment through Airflow: batch scoring as a pipeline",
+     "paragraphs": [
+      "“'Deployed through Airflow' means batch scoring as a scheduled pipeline, and I'll scope it exactly that way: weekly DAG, feature build, validation gate, scoring step, publish to the table dashboards read. Not a real-time endpoint, not online inference — a weekly stakeholder cadence doesn't need one, and claiming serving infrastructure I didn't build would unravel immediately. Batch scoring done with pipeline discipline — idempotent reruns, counts reconciled, freshness asserted, failure stops publication — is the honest and sufficient architecture for weekly dashboards.”",
+      "“Monitoring is the part people skip: feature null rates and distributions trended week over week, prediction distribution compared to prior weeks, because models degrade silently when input data drifts. A dashboard showing last week's predictions labeled as this week's is worse than a dashboard that's honestly late — same stop-on-failure policy as client deliveries.”"
+     ]
+    },
+    {
+     "heading": "The model itself — scope it or lose the bullet",
+     "paragraphs": [
+      "“[Fill before the interview, in this order: prediction target, model type, training data and label definition, evaluation metric and result, who consumed it and what changed. If a data scientist owned the model and you owned features + deployment, say exactly that — it's a strong, true claim. If you trained it, be able to discuss the evaluation split and why it was time-based rather than random.]”",
+      "“My background is biostatistics, so the evaluation conversation is one I can hold — but only about the model that actually existed. The bullet survives a deep dive if every noun in it is real: features, 900M+ records, dbt, Airflow, weekly, dashboards. Make sure each one is.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Point-in-time features in dbt",
+     "lang": "dbt SQL · feature model (reference pattern)",
+     "code": "-- one row per entity per scoring week; features use ONLY\n-- data available as of the scoring date (no leakage)\nselect\n    e.entity_id,\n    w.scoring_week,\n    count(t.txn_id)                       as txn_count_28d,\n    sum(t.amount)                         as spend_28d,\n    max(t.event_date)                     as last_txn_date,\n    datediff(day, max(t.event_date), w.scoring_week) as recency_days\nfrom entities e\ncross join scoring_weeks w\nleft join transactions t\n  on t.entity_id = e.entity_id\n and t.event_date <  w.scoring_week              -- strictly before\n and t.event_date >= dateadd(day, -28, w.scoring_week)\ngroup by e.entity_id, w.scoring_week",
+     "explain": [
+      "The two date conditions are the leakage defense: strictly before scoring week, bounded lookback. Point at them and say 'point-in-time correctness'.",
+      "Same model feeds training and scoring — that's the train/serve skew answer."
+     ]
+    },
+    {
+     "title": "Weekly scoring DAG shape",
+     "lang": "Airflow · task graph",
+     "code": "build_features (dbt) -> validate_features (counts, null rates,\nfreshness) -> score_model -> validate_predictions (distribution\nvs prior week) -> publish_dashboard_table\n\n# any validation failure stops publication:\n# an honestly late dashboard beats silently stale predictions",
+     "explain": [
+      "Gates before and after scoring: features validated going in, predictions validated coming out. Same policy as client deliveries."
+     ]
+    }
+   ],
+   "details": {
+    "title": "ML features — exact details",
+    "numbers": [
+     "900M+ records [grain/source — fill]. Weekly cadence. Model: [type/target/metric — fill].",
+     "Features in dbt; deployment = Airflow batch scoring [confirm shape]."
+    ],
+    "names": [
+     "Point-in-time correctness / leakage; as-of joins; lookback windows",
+     "Train/serve skew: one feature definition for both",
+     "Feature null-rate + prediction distribution monitoring"
+    ],
+    "steps": [
+     "Stage and type source records once.",
+     "Feature models at declared grain, as-of scoring date, tested.",
+     "Weekly Airflow DAG: build → validate → score → validate → publish.",
+     "Failure stops publication; trend feature/prediction distributions."
+    ],
+    "probes": [
+     {
+      "q": "What model, what target, what metric?",
+      "a": "Fill all three before the interview or this bullet is a liability. Structure: “[Model type] predicting [target] at [grain], evaluated by [metric] on a time-based holdout, [result]. My ownership was [features/deployment/model — exact scope].”"
+     },
+     {
+      "q": "How did you prevent leakage?",
+      "a": "“Features computed strictly as-of the scoring date — lookback windows ending before the prediction period, as-of joins for dimensions, time-based evaluation split instead of random. And one dbt definition serving training and scoring, so the feature logic can't drift between them.” [Confirm each clause was true.]"
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "Are you a data scientist or a data engineer? This bullet claims both.",
+     "a": "“Data engineer with a biostatistics master's — the degree is real, and this role was where they overlapped. My durable claim is the data system around models: features at scale, point-in-time correctness, scheduled scoring with gates. Model research is not my claim; making models run reliably in production is.” Adjust to your true scope — but have the sentence ready."
+    }
+   ],
+   "related": [
+    {
+     "id": "design-feature-store",
+     "label": "Feature store design"
+    },
+    {
+     "id": "pipe-airflow-scheduling",
+     "label": "Airflow scheduling"
+    },
+    {
+     "id": "model-fact-grain",
+     "label": "Fact grain"
+    }
+   ]
+  },
+  {
+   "id": "resume-ehr-fmri",
+   "role": "Python Developer II / I — university medical school · 10/2016–06/2019 as printed",
+   "title": "EHR + fMRI ETL into 500 GB warehouse, Atlas lineage, HIPAA",
+   "bullet": "Built ETL pipelines integrating Electronic Health Records (EHR) and fMRI imaging data into a 500GB data warehouse, and implemented data lineage tracking with Apache Atlas to support governance and HIPAA compliance.",
+   "appearsIn": "Snowflake resume only",
+   "readiness": "verify",
+   "verify": "Fill: warehouse platform, EHR source shape, what fMRI data meant in the warehouse (metadata/features vs image files — almost certainly not raw images in tables), your Atlas scope, and your HIPAA role (de-identification? access control? audit?). Oldest bullet; interviewers probe it for healthcare credibility, especially with claims work later.",
+   "highLevel": [
+    "“At a university medical school, EHR data and fMRI imaging data lived in very different shapes. I built ETL integrating both into a 500 GB warehouse — clinical data to a governed schema under HIPAA discipline, imaging as metadata and derived features linked to files in storage, one governed subject/session identity joining them — plus Apache Atlas lineage so ‘where did this come from and who can see it’ had a system answer, not a memory answer. Same discipline as my later claims work, earlier and academic.”"
+   ],
+   "standard": [
+    {
+     "heading": "Situation",
+     "paragraphs": [
+      "“At a university medical school, research data lived in two very different shapes: Electronic Health Records — structured, tabular, sensitive — and fMRI imaging data, which is large binary files with rich metadata. Integrating them into one queryable warehouse, 500 GB, meant researchers could ask questions across clinical and imaging data without hand-joining extracts.”"
+     ]
+    },
+    {
+     "heading": "Task",
+     "paragraphs": [
+      "“My task was the ETL pipelines integrating both into the warehouse, plus data lineage tracking with Apache Atlas — because in a HIPAA environment, 'where did this data come from and who can see it' isn't documentation, it's compliance.”"
+     ]
+    },
+    {
+     "heading": "Action",
+     "paragraphs": [
+      "“EHR side: extract, transform to a governed schema, load — with identifiers handled under HIPAA discipline: minimum necessary, de-identification where the research use allowed it, access controlled by role. Imaging side: the warehouse holds the metadata and derived features — scan parameters, session and subject linkage, quality metrics — with the image files themselves in file storage referenced by path, because stuffing imaging binaries into warehouse tables helps nobody. [Confirm this shape.] The join key discipline between clinical and imaging records is where integration succeeds or fails: one governed subject/session identity, or every cross-domain query is quietly wrong. Atlas tracked lineage — source, transformations, downstream datasets — so governance questions had answers from a system, not from memory.”"
+     ]
+    },
+    {
+     "heading": "Result",
+     "paragraphs": [
+      "“A 500 GB integrated warehouse with lineage supporting HIPAA governance — and the through-line to my later work is direct: healthcare data, governed definitions, lineage and gates instead of trust-me. The claims pipeline years later was the same discipline at commercial scale.”"
+     ]
+    }
+   ],
+   "long": [
+    {
+     "heading": "Two data shapes, one identity problem",
+     "paragraphs": [
+      "“EHR data is relational and identifier-rich: patients, encounters, diagnoses, labs — with direct identifiers that HIPAA cares about intensely. fMRI data is files: each scan a large image volume, meaningful through its metadata — subject, session, acquisition parameters, task paradigm — and through derived features computed from the images. Integrating them means the warehouse models both: clinical tables, imaging metadata/feature tables, and above all one governed identity linking subject and session across domains. Get identity wrong and cross-domain queries don't error — they silently join the wrong person's scan to the wrong chart, which in research is a correctness catastrophe and in healthcare is worse.”",
+      "“500 GB is modest by my later standards — the claims feed alone was 250 GB a day — and I'll say so. The difficulty here was never volume; it was sensitivity and heterogeneity. That's the honest scale framing, and it makes the bullet more credible, not less.”"
+     ]
+    },
+    {
+     "heading": "HIPAA as engineering requirements",
+     "paragraphs": [
+      "“HIPAA translates into concrete pipeline requirements. Minimum necessary: pipelines and researchers get the fields the approved use requires, not the whole chart. De-identification where the use allows: direct identifiers removed or transformed, dates handled per the standard, so research datasets aren't PHI by default. Access control by role, audited: who queried what is a recorded fact. And lineage — which is where Atlas came in — because demonstrating where data came from, how it was transformed, and where it went is part of compliance, not an afterthought.”",
+      "“[Scope your actual role precisely: which of de-identification, access control, audit, and Atlas implementation were yours versus the institution's compliance infrastructure you worked within. Working correctly inside a HIPAA regime is a real claim; designing the regime is a different one.]”"
+     ]
+    },
+    {
+     "heading": "Apache Atlas lineage, concretely",
+     "paragraphs": [
+      "“Atlas is a metadata catalog: entities for datasets and processes, lineage edges showing inputs and outputs of each transformation, classifications tagging sensitive data. Implemented well, a researcher or auditor can start from a warehouse table and walk back to its sources, or start from a source field and walk forward to everything derived from it — which is exactly the question when a source changes or a data-use agreement is questioned.”",
+      "“The honest implementation detail is capture: lineage is only as good as its registration discipline — pipelines emitting lineage as they run beats a catalog someone updates manually, because manual catalogs rot. [Say how yours was captured.] That principle — metadata as a byproduct of execution, not a separate chore — is the same one behind dbt docs and lineage in my later work.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Integration shape: clinical tables + imaging metadata, one identity",
+     "lang": "Warehouse schema sketch (reference pattern)",
+     "code": "-- clinical domain (de-identified for research use)\ndim_subject        (subject_key, ...)          -- governed identity,\n                                               -- no direct identifiers\nfact_encounter     (subject_key, encounter_date_shifted, ...)\nfact_lab           (subject_key, lab_code, value, ...)\n\n-- imaging domain: metadata + derived features in tables,\n-- image binaries stay in file storage, referenced by path\ndim_scan_session   (subject_key, session_id, scanner, protocol, ...)\nfact_scan_features (session_id, region, mean_activation, qc_metric,\n                    image_path)   -- pointer, not the image itself\n\n-- cross-domain question = join on subject_key / session_id,\n-- one governed identity or the answer is quietly wrong",
+     "explain": [
+      "The image_path pointer is the design sentence: warehouse holds metadata/features, files hold pixels. Confirm this matches what you built.",
+      "subject_key as governed, de-identified identity is the HIPAA + correctness keystone. Narrate it that way."
+     ]
+    },
+    {
+     "title": "Atlas lineage: entities and edges",
+     "lang": "Apache Atlas · metadata model",
+     "code": "entities:  ehr_extract (dataset) -> etl_clinical (process)\n           -> fact_encounter (dataset, classification: PHI-derived)\n           fmri_files (dataset) -> etl_imaging (process)\n           -> fact_scan_features (dataset)\n\nlineage question Atlas answers mechanically:\n  \"This table changed — what upstream fed it,\n   and what downstream consumed it?\"",
+     "explain": [
+      "Classifications tagging PHI-derived datasets is the governance hook: policy attaches to the tag, not to someone's memory.",
+      "Say how lineage was captured — emitted by pipelines vs registered manually — and which parts you implemented."
+     ]
+    }
+   ],
+   "details": {
+    "title": "EHR + fMRI — exact details",
+    "numbers": [
+     "500 GB warehouse. Two domains: EHR (tabular, PHI) + fMRI (imaging files + metadata).",
+     "Apache Atlas for lineage/governance; HIPAA compliance context.",
+     "Scale honesty: difficulty was sensitivity + heterogeneity, not volume."
+    ],
+    "names": [
+     "De-identification, minimum necessary, role-based access, audit",
+     "Governed subject/session identity across domains",
+     "Atlas entities, lineage edges, classifications"
+    ],
+    "steps": [
+     "Extract EHR; transform to governed, de-identified schema.",
+     "Catalog imaging metadata/features; binaries in file storage by reference.",
+     "Link domains on governed subject/session identity.",
+     "Register lineage in Atlas; tag sensitive datasets."
+    ],
+    "probes": [
+     {
+      "q": "Did you de-identify data yourself? Safe Harbor or expert determination?",
+      "a": "Answer only your true scope. If you implemented identifier removal/date handling, name the fields and method. If compliance owned the standard and you implemented to it, say that — implementing correctly to a HIPAA standard is the claim, and it's enough."
+     },
+     {
+      "q": "500 GB is small. Why is this on a senior resume?",
+      "a": "“For the domain, not the volume: healthcare data under HIPAA, heterogeneous integration, lineage as compliance. It's also the start of the through-line — EHR then, claims at 250 GB a day later. I'd rather show the arc honestly than pretend 500 GB was a scale challenge.” Note it only appears on the Snowflake/healthcare-leaning version — that's deliberate tailoring, and saying so is fine."
+     }
+    ]
+   },
+   "danger": [
+    {
+     "q": "What warehouse platform? What EHR system?",
+     "a": "Fill both names before the interview: [platform], [EHR/source shape]. Oldest role, longest ago — interviewers forgive fuzzy detail here more than anywhere, but the platform name is basic credibility. If it's genuinely gone, say so plainly rather than guessing."
+    }
+   ],
+   "related": [
+    {
+     "id": "design-privacy-pii",
+     "label": "Privacy and PII design"
+    },
+    {
+     "id": "design-lineage-catalog",
+     "label": "Lineage and catalog design"
+    },
+    {
+     "id": "design-access-control",
+     "label": "Access control design"
+    }
+   ]
+  }
+ ]
+}

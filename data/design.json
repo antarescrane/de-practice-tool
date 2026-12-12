@@ -1,1 +1,983 @@
-{"exercises":[{"anchor":"Concept","checks":["No blind append anywhere","Replay path traced end to end","Monitoring is specific tests, not dashboards"],"context":"playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data","followUp":null,"hint":"event_id as idempotency key; MERGE or partition-overwrite, never blind append; commit offsets after write; dbt-style tests — not_null, unique, freshness, daily count reconciliation.","id":"design-rerun-safe","level":3,"minutes":20,"prompt":"Design the daily playback-events pipeline so a rerun after failure, late events, and a Kafka rebalance never double-count. Cover idempotency keys, write pattern, watermark, offset commits, and monitoring.","script":null,"scriptKind":"composed","solution":"Ingest: event_id idempotency key, land raw first. Write: MERGE on event_id or overwrite event_date partition. Late data: watermark + lookback reprocessing window. Kafka: commit offsets only after durable write; rebalance replay absorbed by dedupe. Monitor: not_null/unique tests, freshness MAX(event_time), count reconciliation per day, alert on drift.","tags":["idempotency","design","top-tier"],"title":"Design a daily pipeline safe to rerun","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Partition framing, not pick two always","Concrete DE encounters named","Reconciliation strategy for AP choice"],"context":null,"followUp":null,"hint":"During a partition: reject writes (consistency) or accept divergence (availability). DE meets it in replica lag and CDC streams; analytics usually tolerates it, billing balances do not.","id":"design-cap","level":3,"minutes":15,"prompt":"Explain CAP without the slogan: what choice appears during a network partition, and where does a data engineer actually meet eventual consistency (replication lag, CDC, read-after-write)? Give one design that embraces it and one that must not.","script":null,"scriptKind":"composed","solution":"Partition forces: refuse writes (CP) or accept divergent writes and reconcile later (AP). No third option during partition. DE encounters: read replicas lagging primary, CDC streams applying changes asynchronously, cross-region copies. Embrace: playback counts. Refuse: money movement / balances.","tags":["cap","consistency","top-tier"],"title":"CAP and eventual consistency, for DE","topic":"Distributed systems","track":"System Design"},{"anchor":"Concept","checks":["Duplicate-logic cost is the Lambda critique","Replay as reprocessing mechanism","Concept labeled concept, not claimed build"],"context":null,"followUp":null,"hint":"Lambda = two codebases computing the same thing, results merged — divergence bugs. Kappa: one streaming path, reprocess by replaying the log (Kafka retention / lakehouse time travel).","id":"design-lambda-kappa","level":3,"minutes":15,"prompt":"Compare Lambda (batch + speed layers) and Kappa (stream only, replay for reprocessing). Why did Lambda fall out of favor, and what made Kappa practical?","script":null,"scriptKind":"composed","solution":"Lambda: batch layer (correct, slow) + speed layer (fast, approximate), serving layer merges. Cost: duplicate logic. Kappa: single stream processor; reprocessing = replay retained log from an earlier offset. Enablers: durable logs, stream-table duality, lakehouse formats with time travel.","tags":["lambda","kappa","top-tier"],"title":"Lambda vs Kappa architecture","topic":"Architecture","track":"System Design"},{"anchor":"Your work","checks":["Real numbers exact, extrapolation labeled","Clustering follows actual filters","Cost treated as a design constraint"],"context":"RAW_CLAIMS(payload VARIANT), e.g. { \"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": { \"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": { \"id\": \"PROV-789\" }, \"patient\": { \"id\": \"PAT-012\" } }, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ] }","followUp":null,"hint":"Tell the real story first with real numbers, then extrapolate as design reasoning — clearly marked as reasoning, not history. Clustering keys follow filter patterns; incremental beats full scans; warehouse sizing/autosuspend for cost.","id":"design-claims-scale","level":3,"minutes":20,"prompt":"Your claims ingestion grew from 80 to 250 GB/day and queries went 60 → 15 minutes after extracting VARIANT once into staging. Now design the next 5x: partitioning/clustering, incremental processing, cost controls, and what breaks first.","script":{"close":"So the arc: extract once got us 60 to 15 minutes through a 3x volume increase; the next 5x is clustering on real filters, incremental merges with a lookback, workload isolation, and validation gates that catch shape changes before clients do.","open":"Let me start with the history, because it is mine and the numbers are real, then I will clearly mark where history ends and design reasoning begins. Healthcare claims landed in Snowflake as VARIANT JSON. Volume grew from about 80 to 250 GB a day, and because every query re-parsed the JSON, the key query took around sixty minutes. Extracting once into typed staging columns brought it to about fifteen minutes at the higher volume. That is the shipped part.","talk":["Now the next 5x, as design reasoning. First, clustering or partitioning on staging by the columns people actually filter on — encounter_date first, provider if the query patterns justify it — because pruning is what keeps scan cost sublinear in volume. Second, incremental processing: merge new claims into staging instead of rebuilding, with a lookback window for late arrivals, dedupe by claim_id keeping the latest. That is the same land-dedupe-merge shape as our CDC pattern.","Third, cost as a design constraint, not an afterthought: separate warehouses by workload so a heavy backfill cannot starve the delivery queries, autosuspend aggressively, right-size instead of defaulting to large, and monitor credits per query so the expensive pattern is visible before the bill is. Column pruning matters too — at 250 GB a day, carrying columns nobody reads is a real line item.","What breaks first? Probably not raw compute — it is the unglamorous stuff: late and duplicate claims breaking merge assumptions, a source schema change silently nulling an extracted column, and one consumer's unfiltered query scanning everything. That is why the not_null tests on staging keys and the count-at-every-stage validation gates are part of the design, not garnish."]},"scriptKind":"bespoke","solution":"History (yours): VARIANT parsed per query -> extract once to typed staging; 80->250 GB/day, 60->15 min. Next 5x (design reasoning):\n- cluster/partition staging by encounter_date (+ provider)\n- incremental merge instead of full rebuilds\n- prune columns, separate warehouses by workload\n- cost: autosuspend, right-size, monitor credits per query","tags":["snowflake","scale","your-work","top-tier"],"title":"Scale the claims pipeline: 80 → 250 GB/day","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Assumptions stated before architecture","Raw zone immutable + reprocessable","Latency need justifies batch vs stream"],"context":"playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data","followUp":null,"hint":"Assumptions first (events/sec, retention, latency need). Append-only raw zone partitioned by event_date/hour, event_id dedupe, sessionize in batch/stream depending on latency, aggregate marts for dashboards.","id":"design-playback-ingest","level":3,"minutes":20,"prompt":"Design ingestion for playback heartbeats from millions of clients: schema, partitioning, dedupe, sessionization downstream, and the metrics layer. State your volume assumptions out loud before designing.","script":null,"scriptKind":"composed","solution":"Assume + state: volume, latency need, retention. Raw: append-only, partitioned by event_date (hour if volume), schema-versioned payloads. Clean: dedupe on event_id keep-latest, typed columns. Sessionize: window-function pattern (SQL exercise) in batch, or streaming state if minutes-latency is truly needed. Serve: pre-aggregated marts; raw kept for reprocessing.","tags":["design","ingestion","top-tier"],"title":"Design playback event ingestion at scale","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Partition-scoped, not full-table rebuild by default","Shadow + validation before cutover","Rollback path exists"],"context":null,"followUp":null,"hint":"Partition-scoped reruns (date-parameterized), idempotent writes, shadow table + compare, then swap/merge. Backfill-friendly = deterministic, parameterized by date, no dependence on today.","id":"design-backfill","level":2,"minutes":12,"prompt":"A bug corrupted 3 months of a daily mart. Design the backfill: how you scope it, run it safely alongside production, validate, and cut over. What makes a pipeline backfill-friendly by design?","script":null,"scriptKind":"composed","solution":"Scope: affected partitions only (by event_date). Run: date-parameterized job into shadow/staging, throttled so prod keeps its SLA. Validate: counts + sums vs source, spot-check known days. Cut over: partition swap / merge; keep old copy for rollback. By design: idempotent, deterministic, date-parameterized.","tags":["backfill","idempotency"],"title":"Backfill strategy without breaking prod","topic":"Pipeline design","track":"System Design"},{"anchor":"Your work","checks":["Checks placed per layer with reasons","Block vs warn decided explicitly","Reconciliation is numeric, stage to stage"],"context":null,"followUp":null,"hint":"Counts at every stage, grain/fan-out checks, dedup and late-row handling, amount reconciliation, stop-on-failure before delivery. Freshness and volume anomaly checks at the source.","id":"design-data-quality","level":2,"minutes":12,"prompt":"Design the quality layer for a client delivery pipeline: which checks run where (source, staging, mart, pre-delivery), what blocks delivery vs warns, and how counts reconcile stage to stage. Use your DAG Factory validation pattern as the spine.","script":{"close":"So: freshness and contracts at the source, key and grain tests in staging, reconciliation in the mart, a stop-on-failure gate before delivery — with block-versus-warn decided by whether money or counts are wrong.","open":"I will design this around the pattern I actually ran: the DAG Factory validation gates on client deliveries. The principle is that quality checks live at every layer, each layer checking what it is positioned to know, and the pre-delivery gate can stop the delivery. Counts at every stage are the spine.","talk":["At the source: freshness — is data arriving on schedule — volume against history, and a schema contract, because a renamed field in a JSON payload extracts as NULL rather than erroring, and I want that caught at the boundary. In staging: not_null and unique on the keys, accepted values on status, relationships to dimensions. In the mart: reconciliation — sums and counts tie back to staging, because a mart that does not reconcile is a mart that is lying politely.","Block versus warn is a deliberate policy. Money and count breaks block: if amounts do not reconcile or grain fans out, the delivery stops, full stop — we caught a real case where DECIMAL(10,2) versus FLOAT rounding made two models disagree on amounts, and that is exactly a block-the-delivery bug. Cosmetic drift warns: a new status value that is handled, a volume wobble inside tolerance. If everything blocks, people start overriding; if nothing blocks, the gate is decoration.","And the reconciliation is numeric, stage to stage: rows in, rows out, rows quarantined and why, at every stage. When something breaks at 3 a.m., those counts tell you which stage and what kind of break before you open a single query."]},"scriptKind":"bespoke","solution":"Source: freshness, volume vs history, schema contract. Staging: not_null keys, unique grain, accepted values. Mart: relationships, reconciliation sums vs staging. Pre-delivery gate: counts reconcile end to end; failure stops delivery (your DAG Factory pattern). Warn vs block: cosmetic drift warns, money/count breaks block.","tags":["data-quality","dbt","your-work"],"title":"Data quality: tests, freshness, reconciliation","topic":"Data quality","track":"System Design"},{"anchor":"Concept","checks":["Write vs read pattern contrast","History: OLTP overwrites, OLAP keeps","CDC as the bridge, with lag acknowledged"],"context":null,"followUp":null,"hint":"OLTP: normalized, point reads/writes, integrity first. OLAP: denormalized, scans/aggregates, history kept. CDC streams changes out without hammering prod; the warehouse reshapes for analysis.","id":"design-prod-vs-analytical","level":3,"minutes":12,"prompt":"Why is the OLTP schema wrong for analytics and vice versa? Cover normalization, write patterns, query patterns, and where CDC + a warehouse resolves the tension.","script":null,"scriptKind":"composed","solution":"OLTP: 3NF, small transactions, current state, integrity. OLAP: star/OBT, big scans, history + aggregates, read-optimized. Bridge: CDC (log-based) -> landed raw -> modeled marts. Anti-pattern: analytical queries on prod replicas with OLTP schema; joins and history fight you the whole way.","tags":["oltp","olap","top-tier"],"title":"Production vs analytical data modeling","topic":"Architecture","track":"System Design"},{"anchor":"Concept","checks":["As-of join semantics","Leakage example concrete","Training-serving skew prevention"],"context":null,"followUp":null,"hint":"Point-in-time join: feature values effective at label time, not latest. Leakage: features computed with future data inflate offline metrics. Online store serves same definitions at low latency; skew = offline/online logic diverging.","id":"design-feature-store","level":3,"minutes":14,"prompt":"Design training data for a churn model: features as of prediction time, no leakage from the future. Cover point-in-time joins, offline/online consistency, and why training-serving skew happens.","script":null,"scriptKind":"composed","solution":"Offline: point-in-time correct joins (feature timestamp <= prediction timestamp, latest value as of then). Online: low-latency store, same feature definitions from one codebase/registry. Leakage guard: as-of semantics + label window after feature window. Skew guard: shared definitions, log served features for training comparison.","tags":["ml","feature-store","top-tier"],"title":"Feature store and point-in-time correctness","topic":"ML data","track":"System Design"},{"anchor":"Concept","checks":["Assignment vs exposure distinguished","ITT principle","Stable randomization unit"],"context":null,"followUp":null,"hint":"Log assignment (unit, variant, timestamp) immutably; analyze by assigned variant (intention-to-treat), exposure-filtered as secondary. Consistent hashing on stable user id. Pre-register metrics/duration; sequential testing if peeking.","id":"design-experimentation","level":3,"minutes":13,"prompt":"Design A/B test measurement: randomization unit, assignment logging, exposure events, metric computation without peeking bias. What breaks when users cross devices or assignment happens before exposure?","script":null,"scriptKind":"composed","solution":"Assign: hash(user_id, experiment) -> variant, logged once, immutable. Expose: event when user actually sees treatment. Analyze: intention-to-treat by assignment; exposure analysis secondary (selection bias risk). Metrics pre-registered; guardrails + duration fixed or sequential methods for peeking.","tags":["experimentation","analytics","top-tier"],"title":"Experimentation data: assignment and exposure","topic":"Analytics","track":"System Design"},{"anchor":"Concept","checks":["Snapshot+stream consistency point","Per-key ordering + position dedupe","Delete and schema-change handling"],"context":null,"followUp":null,"hint":"Snapshot then stream from a consistent log position. Apply changes in order per key, dedupe/merge on primary key + log position, tombstone deletes. Schema change events pause/route for handling. Offsets checkpointed after apply.","id":"design-cdc-pipeline","level":3,"minutes":14,"prompt":"Design log-based CDC from a production Postgres to the warehouse: initial snapshot, streaming changes, ordering, deletes, schema changes, and exactly how the target table stays correct through restarts.","script":null,"scriptKind":"composed","solution":"Snapshot at log position P, then stream changes > P. Land raw change events (op, before/after, position). Apply: merge on PK keeping highest position; deletes as tombstones/flags. Restart: resume from checkpointed position; replay absorbed by idempotent merge. Schema changes: registry/contract gate before apply.","tags":["cdc","design","top-tier"],"title":"CDC pipeline from OLTP to warehouse","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Single definition, code-reviewed","Grain/dimensions part of definition","Versioning + restatement policy"],"context":null,"followUp":null,"hint":"Metrics defined once in code (dbt metrics/semantic models), versioned in git, tested. Query API compiles metric+dimensions to SQL. Definition changes versioned; historical restatement is an explicit decision, communicated.","id":"design-metrics-layer","level":3,"minutes":13,"prompt":"Every dashboard redefines revenue. Design the semantic layer: metric definitions as code, dimensions, access control, caching/pre-aggregation, and how a definition change rolls out without silently rewriting history.","script":null,"scriptKind":"composed","solution":"Definitions in code: metric = expression + grain + allowed dimensions + owner; reviewed like code. Serving: semantic API compiles to warehouse SQL; pre-aggregations cached for hot metrics. Change management: versioned definitions, changelog, restatement decided explicitly, not by accident.","tags":["metrics","semantic-layer","top-tier"],"title":"Design a metrics layer / semantic layer","topic":"Analytics","track":"System Design"},{"anchor":"Concept","checks":["Semantics beyond schema","CI enforcement at producer","Versioning/migration path"],"context":null,"followUp":null,"hint":"Contract: schema + field semantics + freshness/volume SLA + owner, versioned; producer CI validates changes against it; breaking change = new version. Contracts do not fix wrong-but-valid data — quality tests still needed.","id":"design-data-contracts","level":2,"minutes":11,"prompt":"Upstream keeps breaking your pipeline with silent schema/semantics changes. Design a data contract: schema, semantics, SLAs, versioning, and enforcement in CI. What does the contract not solve?","script":null,"scriptKind":"composed","solution":"Contract contents: schema, semantics per field, freshness/volume expectations, owner, version. Enforcement: producer CI checks compatibility; consumer tests verify on ingest. Breaking change ships as new version with migration window. Valid-but-wrong data still needs DQ checks.","tags":["contracts","governance"],"title":"Data contracts between producers and consumers","topic":"Architecture","track":"System Design"},{"anchor":"Concept","checks":["Isolation vs efficiency tradeoff","RLS correctness burden","Per-tenant delete/export story"],"context":null,"followUp":null,"hint":"Shared + tenant_id: cheapest, RLS must be airtight, noisy-neighbor risk. Schema/db per tenant: strong isolation, more objects to manage, per-tenant cost attribution easy. Regulated clients often force physical isolation.","id":"design-multi-tenancy","level":3,"minutes":13,"prompt":"One platform serves many clients' deliveries. Isolation options: database/schema per tenant vs shared tables with tenant_id + row-level security. Cover blast radius, cost, onboarding, and the query that must never leak across tenants.","script":null,"scriptKind":"composed","solution":"Shared tables + tenant_id + row access policies: efficient, isolation depends on policy correctness. Schema/database per tenant: strong blast-radius limits, simpler per-tenant backup/delete, more ops. Decide by regulation, tenant count/size variance, and deletion/export requirements.","tags":["multi-tenancy","security","top-tier"],"title":"Multi-tenant data platform isolation","topic":"Architecture","track":"System Design"},{"anchor":"Concept","checks":["Measurable SLIs per dimension","Burn-rate alerting","Error budget as prioritization tool"],"context":null,"followUp":null,"hint":"SLI: % of days ready by 7 a.m. with reconciliation passing. Error budget: allowed misses per quarter; burning fast alerts earlier than a single miss. Freshness measured on data timestamp, not job end time.","id":"design-slo-freshness","level":2,"minutes":11,"prompt":"Define SLOs for a daily mart: freshness (ready by 7 a.m.), completeness, correctness. How do you measure each, alert on burn rate, and decide when to stop feature work for reliability?","script":null,"scriptKind":"composed","solution":"SLIs: ready-by time, row-count completeness vs source, reconciliation pass rate. SLO: e.g. 99% of days ready by 07:00 complete. Alert on error-budget burn (fast burn = page), not every single late run. Budget exhausted -> reliability work preempts features.","tags":["slo","reliability"],"title":"Pipeline SLOs: freshness, completeness, error budgets","topic":"Reliability","track":"System Design"},{"anchor":"Concept","checks":["Minimization first","Tokenization with key separation","Deletion propagation incl. backups"],"context":null,"followUp":null,"hint":"Minimize: do not land what analytics does not need. Tokenize/hash identifiers with a separately-held key; mask in lower environments. Deletion: crypto-shredding or targeted deletes propagated through layers + backups expiry — design for it before the request arrives.","id":"design-privacy-pii","level":3,"minutes":13,"prompt":"Patient identifiers flow into the warehouse. Design minimization, masking/tokenization for analytics, access tiers, and honoring a deletion request across raw, modeled, and backup layers.","script":null,"scriptKind":"composed","solution":"Minimize at ingestion; classify PII columns. Tokenize identifiers (key in separate vault); analytics joins on tokens, re-identification restricted and audited. Deletion: propagate deletes raw->marts; backups expire on schedule or crypto-shred per-subject keys. Dev/test: masked/synthetic data only.","tags":["privacy","pii","top-tier"],"title":"PII handling: masking, tokenization, deletion","topic":"Privacy","track":"System Design"},{"anchor":"Concept","checks":["Least privilege by role","Row + column policy mechanics","Audit and grant expiry"],"context":null,"followUp":null,"hint":"Least-privilege roles by function; row policies filter by region claim; masking policies hide sensitive columns by role. Service accounts per pipeline. Audit query history; access reviews expire grants.","id":"design-access-control","level":2,"minutes":11,"prompt":"Design access for analysts, data scientists, and client-facing dashboards on one warehouse: roles, row access policies by region, column masking for amounts, and break-glass/audit.","script":null,"scriptKind":"composed","solution":"Roles: analyst (marts), scientist (silver+), dashboard service account (specific marts only), pipeline roles (write own schemas). Row access policy: region filter by role mapping. Masking policy: amount visible only to finance role. Audit: query history + periodic access review.","tags":["security","rbac"],"title":"Warehouse access control: RBAC, row/column policies","topic":"Security","track":"System Design"},{"anchor":"Concept","checks":["Model vs column lineage honesty","Ownership metadata required","Impact analysis before change"],"context":null,"followUp":null,"hint":"dbt manifest gives model-level lineage; column-level needs parsing/runtime capture. Catalog: owner, description, freshness, quality status per table. Impact analysis = traverse downstream graph before approving the rename.","id":"design-lineage-catalog","level":2,"minutes":10,"prompt":"A source column is being renamed. How do you find everything downstream that breaks? Design lineage capture (dbt DAG, column-level where possible), catalog metadata, and ownership.","script":null,"scriptKind":"composed","solution":"Lineage from dbt DAG + warehouse query history; column-level where tooling supports it. Catalog per table: owner, description, grain, freshness, DQ status, PII classification. Rename workflow: downstream impact list generated from lineage; owners notified; contract versioned.","tags":["lineage","catalog","governance"],"title":"Lineage, catalog, and impact analysis","topic":"Governance","track":"System Design"},{"anchor":"Concept","checks":["RPO vs RTO distinguished","Rebuild-from-raw as strategy","Restore testing"],"context":null,"followUp":null,"hint":"RPO: acceptable data loss window; RTO: time to restore service. Immutable raw landing + code-as-config means marts are rebuildable — raw retention is the insurance. Time travel covers accidental deletes within its window only.","id":"design-disaster-recovery","level":3,"minutes":12,"prompt":"The warehouse region goes down / a table is dropped. Define RPO and RTO for analytical data, and the mechanisms: time travel, backups, cross-region replication, rebuild-from-raw. Which layer is your real insurance?","script":null,"scriptKind":"composed","solution":"RPO/RTO set per tier (raw vs marts vs dashboards). Mechanisms: time travel (short window), snapshots/ backups, cross-region replication for critical. Real insurance: immutable raw data + versioned transformation code -> rebuild everything. Test restores; untested backup = hope.","tags":["dr","reliability","top-tier"],"title":"Backup, DR, RPO/RTO for data platforms","topic":"Reliability","track":"System Design"},{"anchor":"Concept","checks":["Measure before optimizing","Compute before storage","Cost attribution mechanism"],"context":null,"followUp":null,"hint":"Measure first (credits by warehouse/query/user). Biggest levers usually: idle compute, oversized warehouses, full-refresh jobs that could be incremental, unpruned scans. Tag workloads for chargeback/showback.","id":"design-cost-optimization","level":2,"minutes":11,"prompt":"Cut warehouse spend 30% without hurting SLAs. Rank the levers: warehouse sizing/autosuspend, incremental over full refresh, clustering/pruning, pre-aggregation, storage lifecycle, query discipline. How do you attribute cost to teams?","script":null,"scriptKind":"composed","solution":"Measure: metering history by warehouse/user/query. Levers ranked by typical impact: 1. Autosuspend + right-size (idle/oversized compute) 2. Incremental instead of full refresh 3. Pruning/clustering on hot tables 4. Pre-aggregate dashboard queries 5. Storage lifecycle (cold data to cheaper tiers) Attribute via separate warehouses/tags per team.","tags":["cost","snowflake"],"title":"Data platform cost optimization","topic":"Cost","track":"System Design"},{"anchor":"Concept","checks":["Pre-aggregation granularity choice","Freshness honesty in UI","Batch truth vs stream approximation"],"context":"playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data","followUp":null,"hint":"Stream into minute-level pre-aggregates (not raw scans per chart load); serving store optimized for point/range reads; dashboard shows data-as-of timestamp. Nightly batch recomputes truth and corrects drift; live is approximate until reconciled.","id":"design-realtime-dashboard","level":3,"minutes":14,"prompt":"Product wants playback metrics 'live' on a dashboard. Design from event stream to chart: pre-aggregation granularity, serving store, freshness labeling, and the batch reconciliation that keeps live numbers honest.","script":null,"scriptKind":"composed","solution":"Stream -> windowed aggregates (1-min, by title/region) -> serving store (OLAP/cache) -> dashboard reads aggregates only, never raw events. Freshness label: data as of HH:MM:SS on the chart. Batch reconciliation recomputes the day exactly; discrepancies investigated, live path corrected.","tags":["streaming","dashboard","top-tier"],"title":"Near-real-time dashboard architecture","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Four principles correct","Platform prerequisite named","Honest critique, concept labeled"],"context":null,"followUp":null,"hint":"Principles: domain ownership, data as product, self-serve platform, federated governance. Works when domains have engineering maturity; fails when it just renames silos without platform investment or standards.","id":"design-data-mesh","level":3,"minutes":12,"prompt":"Explain data mesh's four principles and critique it: when does domain ownership of data products beat a central DE team, and when is it organizational cosplay? Concept — no claimed experience.","script":null,"scriptKind":"composed","solution":"Domain-oriented ownership: teams publish data products with contracts/SLOs. Self-serve platform: paved-road ingestion/quality/ catalog so domains can actually deliver. Federated governance: global standards (security, interoperability), local implementation. Critique: without platform + standards, mesh = silos with new vocabulary.","tags":["data-mesh","top-tier"],"title":"Data mesh: domains, products, federated governance","topic":"Architecture","track":"System Design"},{"anchor":"Concept","checks":["Replay as the dividing line","Consumer model difference","Use-case mapping correct"],"context":null,"followUp":null,"hint":"Queue: message consumed once, deleted; competing consumers scale work; no replay. Log: retained, offsets per consumer group, replay/reprocess, multiple independent consumers. DE ingestion usually wants the log; task dispatch wants the queue.","id":"design-queue-vs-log","level":3,"minutes":12,"prompt":"When is a work queue (SQS-style) right and when a retained log (Kafka-style)? Cover replay, multiple consumers, ordering, retention, and backpressure behavior.","script":null,"scriptKind":"composed","solution":"Queue: consume-and-delete, competing consumers, visibility timeout/redelivery, no replay. Log: retention + offsets; many consumer groups read independently; replay for reprocessing. Ingestion/analytics: log. Job/task dispatch: queue. Ordering: log per partition; queue generally none.","tags":["kafka","queues","top-tier"],"title":"Queue vs log: RabbitMQ/SQS vs Kafka semantics","topic":"Distributed systems","track":"System Design"},{"anchor":"Concept","checks":["Key generated once at source","Enforcement point at sink","Derived-key collision caveat"],"context":"playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data","followUp":null,"hint":"Client-generated UUID per event, carried through every hop; dedupe/merge on it at write. No stable id: hash of natural key fields (user, title, timestamp, type) — collision and clock-skew caveats stated.","id":"design-idempotency-keys","level":2,"minutes":11,"prompt":"Trace an event_id from client generation through ingestion, storage, and aggregation. Where must uniqueness be enforced, what if clients cannot generate stable ids, and how do you derive a deterministic key from content?","script":null,"scriptKind":"composed","solution":"Generate event_id at source (UUID), immutable across retries/replays. Enforce at sink: MERGE/dedupe on event_id. Fallback deterministic key: hash(user_id, title_id, event_time, event_type) — same event, same key; risk: legitimately identical events collapse. Aggregates computed from deduped table only.","tags":["idempotency","design"],"title":"Idempotency keys end to end","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["Dedupe on event_id; double-send absorbed and detected","Watch-time definition capped per heartbeat interval","Numerator/denominator stored, ratios computed at read","Late data reprocesses partitions idempotently; freshness SLO per layer"],"context":"Hypothetical: 200M playback events/day from TVs/phones; heartbeat every 10s; metrics: startup time, rebuffer ratio, watch hours, by title/device/region, hourly freshness.","followUp":"A client bug double-sends heartbeats for a day — how do metrics stay correct, and how do you detect it?","hint":"Immutable raw log keyed by event_id; dedupe on event_id at ingestion into the modeled layer; sessionize on (user, device) with gap logic; watch time from heartbeat intervals capped per interval so duplicates/gaps cannot inflate. Partition by event date, cluster by title/device for the metric queries.","id":"design-tt-playback-metrics","level":3,"minutes":35,"prompt":"Timed, 35 min. Full design: ingestion, dedupe, sessionization, late/out-of-order heartbeats, metric definitions that cannot be gamed by double-counting, storage layout, and cost. Mark the concept boundary honestly — this is design reasoning, not a system you operated. Follow-up: a client bug double-sends heartbeats for a day — how do metrics stay correct, and how do you detect it?","script":null,"scriptKind":"composed","solution":"Ingestion: clients -> Kafka (keyed by user/device for order within a session) -> raw immutable zone partitioned by event date. Every event carries event_id; dedupe on event_id when building the modeled layer, so client retries and double-sends are absorbed, not counted. That is the answer to the double-send follow-up, plus a volume anomaly alert per client version to detect it. Sessionization: gap-based (30 min) over deduped events per (user, device), event_time ordered, with a lateness window (heartbeats up to a few hours late reprocess their date partition idempotently). Metrics defined to resist inflation: watch time = sum of heartbeat intervals each capped at the heartbeat period, so a gap or duplicate cannot mint watch hours. Rebuffer ratio = rebuffer seconds / watch seconds, stored as numerator and denominator, never a precomputed ratio. Startup time from play-request to first frame, percentiles via approximate quantile sketches that merge across partitions. Storage/cost: columnar, partitioned by date, clustered by the metric dimensions; hourly incremental merges into aggregates, daily full reconciliation against raw counts. Freshness SLO stated per layer, with counts reconciling stage to stage before aggregates publish.","tags":["top-tier-set","netflix-airbnb-bar","streaming","metrics","sessionization"],"title":"Design: playback QoE metrics pipeline at scale","topic":"Pipeline design","track":"System Design"},{"anchor":"Concept","checks":["OLTP owns the booking transaction; platform reflects, never decides","One CDC path feeding serving + warehouse (no dual writes)","Point-in-time correctness for ranking training data","Eventual consistency consequence stated (failed attempt, not double-booking)"],"context":"Hypothetical: lodging marketplace; listings, calendars (availability/pricing), search impressions, bookings. Search ranking needs fresh availability; analytics needs correct history.","followUp":"Double-booking race — where is the source of truth, and what does the data platform owe that transaction?","hint":"OLTP is the transactional source of truth; CDC streams changes to both a low-latency serving index (search/availability) and the warehouse. Warehouse keeps SCD2 listing/calendar history; serving keeps current state only. The data platform never decides bookings — it reflects committed transactions.","id":"design-tt-marketplace-search-data","level":3,"minutes":35,"prompt":"Timed, 35 min. Two consumers with opposite needs: ranking/serving (fresh, point lookups) and analytics (historical, correct). Design ingestion (CDC from OLTP), the serving store, the warehouse model, and how a booking instantly blocks dates everywhere. Mark the concept boundary honestly. Follow-up: double-booking race — where is the source of truth, and what does the data platform owe that transaction?","script":null,"scriptKind":"composed","solution":"Source of truth: OLTP booking transaction with row locks / constraints on (listing, date) — double-booking is prevented there, not in the data platform. The platform job is faithful, fast reflection of committed changes. CDC (log-based) from OLTP -> stream -> two sinks: 1. Serving: search index + availability store keyed by listing, current state only, seconds-level freshness. Calendar blocks from a booking appear via the same CDC path as price changes; one mechanism, no dual writes. 2. Warehouse: immutable raw CDC landing, then modeled tables — listing dimension SCD2, calendar fact at (listing, date) grain with price/availability status, booking fact, search impression fact joined to outcomes for ranking training data (point-in-time correct: features as of impression time, not as of training time). Consistency story: serving is eventually consistent with OLTP by seconds; the booking write path re-checks OLTP, so stale search results cause a failed booking attempt, never a double-booking. Reconciliation jobs compare CDC-applied counts/checksums against OLTP snapshots; gaps replay from the log. Privacy: guest PII tokenized in analytics, raw access restricted and audited.","tags":["top-tier-set","netflix-airbnb-bar","cdc","serving","marketplace"],"title":"Design: marketplace search & availability data platform","topic":"Architecture","track":"System Design"}],"generator":{"followUps":["What is the cost story? — compute per query/run, storage of raw plus modeled, and which lever (pruning, incremental, right-sizing) moves it most.","What breaks first, and how do you know? — name the failure, the metric or count that reveals it, and the gate that stops it reaching consumers.","Why not the simpler thing? — defend batch over streaming, full refresh over incremental, or the reverse, from the latency and correctness requirements you stated."],"topicTalk":{"System Design:Architecture":"Architecture tradeoffs get named as costs, not slogans: duplicate logic, operational burden, replay-ability, and what correctness you are buying or giving up with each option.","System Design:Pipeline design":"Pipeline design narration: immutable raw zone so anything can be reprocessed, event-time partitioning, idempotent partition-scoped reruns, lookback windows for late data, and validation counts that reconcile stage to stage.","System Design:Reliability":"Reliability is designing the failure path before the happy path: idempotent writes, replayable inputs, gates that stop bad output, and a rollback that is a procedure rather than a hope."},"trackOpen":["Let me state my assumptions out loud first — volume, latency need, retention, correctness bar — because the right design changes completely with those numbers.","Before drawing boxes: what does the consumer actually need, how fresh, and what breaks if it is wrong? Then the architecture.","I will go requirements, then the simplest design that meets them, then what I would add as scale or latency demands it."]},"track":"System Design"}
+{
+ "exercises": [
+  {
+   "anchor": "Concept",
+   "checks": [
+    "No blind append anywhere",
+    "Replay path traced end to end",
+    "Monitoring is specific tests, not dashboards"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "event_id as idempotency key; MERGE or partition-overwrite, never blind append; commit offsets after write; dbt-style tests — not_null, unique, freshness, daily count reconciliation.",
+   "id": "design-rerun-safe",
+   "level": 3,
+   "minutes": 20,
+   "prompt": "Design the daily playback-events pipeline so a rerun after failure, late events, and a Kafka rebalance never double-count. Cover idempotency keys, write pattern, watermark, offset commits, and monitoring.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Ingest: event_id idempotency key, land raw first. Write: MERGE on event_id or overwrite event_date partition. Late data: watermark + lookback reprocessing window. Kafka: commit offsets only after durable write; rebalance replay absorbed by dedupe. Monitor: not_null/unique tests, freshness MAX(event_time), count reconciliation per day, alert on drift.",
+   "tags": [
+    "idempotency",
+    "design",
+    "top-tier"
+   ],
+   "title": "Design a daily pipeline safe to rerun",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Partition framing, not pick two always",
+    "Concrete DE encounters named",
+    "Reconciliation strategy for AP choice"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "During a partition: reject writes (consistency) or accept divergence (availability). DE meets it in replica lag and CDC streams; analytics usually tolerates it, billing balances do not.",
+   "id": "design-cap",
+   "level": 3,
+   "minutes": 15,
+   "prompt": "Explain CAP without the slogan: what choice appears during a network partition, and where does a data engineer actually meet eventual consistency (replication lag, CDC, read-after-write)? Give one design that embraces it and one that must not.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Partition forces: refuse writes (CP) or accept divergent writes and reconcile later (AP). No third option during partition. DE encounters: read replicas lagging primary, CDC streams applying changes asynchronously, cross-region copies. Embrace: playback counts. Refuse: money movement / balances.",
+   "tags": [
+    "cap",
+    "consistency",
+    "top-tier"
+   ],
+   "title": "CAP and eventual consistency, for DE",
+   "topic": "Distributed systems",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Duplicate-logic cost is the Lambda critique",
+    "Replay as reprocessing mechanism",
+    "Concept labeled concept, not claimed build"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Lambda = two codebases computing the same thing, results merged — divergence bugs. Kappa: one streaming path, reprocess by replaying the log (Kafka retention / lakehouse time travel).",
+   "id": "design-lambda-kappa",
+   "level": 3,
+   "minutes": 15,
+   "prompt": "Compare Lambda (batch + speed layers) and Kappa (stream only, replay for reprocessing). Why did Lambda fall out of favor, and what made Kappa practical?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Lambda: batch layer (correct, slow) + speed layer (fast, approximate), serving layer merges. Cost: duplicate logic. Kappa: single stream processor; reprocessing = replay retained log from an earlier offset. Enablers: durable logs, stream-table duality, lakehouse formats with time travel.",
+   "tags": [
+    "lambda",
+    "kappa",
+    "top-tier"
+   ],
+   "title": "Lambda vs Kappa architecture",
+   "topic": "Architecture",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Real numbers exact, extrapolation labeled",
+    "Clustering follows actual filters",
+    "Cost treated as a design constraint"
+   ],
+   "context": "RAW_CLAIMS(payload VARIANT), e.g. { \"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": { \"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": { \"id\": \"PROV-789\" }, \"patient\": { \"id\": \"PAT-012\" } }, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ] }",
+   "followUp": null,
+   "hint": "Tell the real story first with real numbers, then extrapolate as design reasoning — clearly marked as reasoning, not history. Clustering keys follow filter patterns; incremental beats full scans; warehouse sizing/autosuspend for cost.",
+   "id": "design-claims-scale",
+   "level": 3,
+   "minutes": 20,
+   "prompt": "Your claims ingestion grew from 80 to 250 GB/day and queries went 60 → 15 minutes after extracting VARIANT once into staging. Now design the next 5x: partitioning/clustering, incremental processing, cost controls, and what breaks first.",
+   "script": {
+    "close": "So the arc: extract once got us 60 to 15 minutes through a 3x volume increase; the next 5x is clustering on real filters, incremental merges with a lookback, workload isolation, and validation gates that catch shape changes before clients do.",
+    "open": "Let me start with the history, because it is mine and the numbers are real, then I will clearly mark where history ends and design reasoning begins. Healthcare claims landed in Snowflake as VARIANT JSON. Volume grew from about 80 to 250 GB a day, and because every query re-parsed the JSON, the key query took around sixty minutes. Extracting once into typed staging columns brought it to about fifteen minutes at the higher volume. That is the shipped part.",
+    "talk": [
+     "Now the next 5x, as design reasoning. First, clustering or partitioning on staging by the columns people actually filter on — encounter_date first, provider if the query patterns justify it — because pruning is what keeps scan cost sublinear in volume. Second, incremental processing: merge new claims into staging instead of rebuilding, with a lookback window for late arrivals, dedupe by claim_id keeping the latest. That is the same land-dedupe-merge shape as our CDC pattern.",
+     "Third, cost as a design constraint, not an afterthought: separate warehouses by workload so a heavy backfill cannot starve the delivery queries, autosuspend aggressively, right-size instead of defaulting to large, and monitor credits per query so the expensive pattern is visible before the bill is. Column pruning matters too — at 250 GB a day, carrying columns nobody reads is a real line item.",
+     "What breaks first? Probably not raw compute — it is the unglamorous stuff: late and duplicate claims breaking merge assumptions, a source schema change silently nulling an extracted column, and one consumer's unfiltered query scanning everything. That is why the not_null tests on staging keys and the count-at-every-stage validation gates are part of the design, not garnish."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "History (yours): VARIANT parsed per query -> extract once to typed staging; 80->250 GB/day, 60->15 min. Next 5x (design reasoning):\n- cluster/partition staging by encounter_date (+ provider)\n- incremental merge instead of full rebuilds\n- prune columns, separate warehouses by workload\n- cost: autosuspend, right-size, monitor credits per query",
+   "tags": [
+    "snowflake",
+    "scale",
+    "your-work",
+    "top-tier"
+   ],
+   "title": "Scale the claims pipeline: 80 → 250 GB/day",
+   "topic": "Pipeline design",
+   "track": "System Design",
+   "highLevel": [
+    "“History first, numbers real: claims as VARIANT JSON in Snowflake, 80 to 250 GB a day, every query re-parsing, key query sixty minutes; extract once into typed staging, fifteen minutes. Next 5x is design reasoning: cluster staging on real filter columns so pruning keeps scans sublinear, incremental merges with a lookback for late claims, workload isolation so backfills can't starve deliveries, credits monitored per query. What breaks first isn't compute — it's late data, duplicates, and silent schema change, hence tests and gates.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“Let me start with the history, because it's mine and the numbers are real, then I'll clearly mark where history ends and design reasoning begins. Healthcare claims landed in Snowflake as VARIANT JSON, volume grew from about 80 to 250 GB a day, every query re-parsed the JSON, key query around sixty minutes. Extracting once into typed staging brought it to about fifteen. That's the shipped part; here's the full arc including the next 5x.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column. The structure was genuinely nested: the encounter inside the claim, provider and patient inside the encounter, and a services array hanging off the side, one element per service line. Landing it that way is reasonable — the source sends JSON, you land what the source sends. The problem was what happened next: every downstream query re-parsed that JSON to get at the same handful of fields. One query extracted provider_id with a path expression, another query extracted provider_id with a slightly different path expression, and so on across, roughly, fifteen consumers.”",
+      "“As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes. And I want to be precise about why, because the why is the whole story. Parsing a VARIANT path is per-row work, and we were paying it per row, per query, every run. Worse, a path expression inside a blob can't prune: Snowflake prunes partitions on real columns with min/max metadata, and there is no metadata for 'the provider_id buried inside this JSON'. So every query scanned and parsed far more than it needed. The tell, the measurement that convicted the architecture, was that cost scaled with how many queries touched the data, not just how much data there was. That's not a warehouse-size problem. That's a design problem.”"
+     ]
+    },
+    {
+     "heading": "Alternatives I rejected",
+     "paragraphs": [
+      "“There were two obvious alternatives and I rejected both explicitly. The first was a bigger warehouse: scale up, buy speed, move on. That rents your way out of a design problem — the parse-per-query cost stays, the fifteen definitions of provider_id stay, and the bill grows with volume forever. The second was optimizing queries one at a time, starting with whoever was loudest. That fixes one consumer and leaves fourteen others parsing JSON and drifting. Both treat symptoms. The shared cause was that parsing happened at query time, in every query, instead of once at the boundary.”",
+      "“There's a correctness angle too, not just performance. Fifteen path expressions defining the same field is fifteen chances for definitions to drift apart — one query casts to string, another doesn't, one handles a missing field, another silently doesn't. So the fix had to be one governed definition per field, in one place, that every consumer reads.”"
+     ]
+    },
+    {
+     "heading": "What I built",
+     "paragraphs": [
+      "“So in dbt staging, we extract the VARIANT once into typed columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status — real casts, plain names. The services array gets flattened once in its own staging model, one row per service line, amount cast to NUMBER(10,2) at the boundary. Intermediates stayed ephemeral or views — logic inlined as CTEs, no extra objects — and marts were tables and dynamic tables, the things consumers actually read. Incremental models used is_incremental() with a lookback window, because late-arriving claims taught us that a naive max-date filter drops real data; reprocessing a few days and merging on the key is cheap insurance.”",
+      "“One behavior I guarded explicitly, because it's the sharp edge of this whole pattern: a missing field in the JSON extracts as NULL, not an error. If the source renames a field, your extraction doesn't fail — it silently produces NULLs and every downstream number quietly changes. So the staging models carry not_null and unique tests on the keys. A source rename has to fail loudly at staging, not zero out a column in a mart. Around that, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, and validation failure stops the delivery rather than shipping questionable numbers.”"
+     ]
+    },
+    {
+     "heading": "Measurement and result",
+     "paragraphs": [
+      "“Measurement was query timings before and after on comparable data, at stated volume — and I say 'about' because the numbers are about. The key query went from roughly sixty minutes to about fifteen, while volume tripled from 80 to 250 GB a day. Attribution matters here: one change at a time, measured each, is how I know the staging extraction did it and not noise or a quiet week. And every consumer got faster at once, including the queries nobody individually optimized, because the shared cause was fixed.”",
+      "“The surprises along the way are worth naming: the silent-NULL behavior, and late data breaking naive incremental filters until the lookback window went in. At the next 5x, I'd cluster staging on the real filter columns — encounter_date, provider_id — so pruning can skip most of the table, which only works because these are typed columns now; you can't cluster on a path inside a blob. Incremental merges over full refresh where volume justifies the complexity, workload isolation so backfills can't starve delivery queries, and cost tracked per consumer.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“Extract once got us sixty to fifteen through a 3x volume increase; the next 5x is clustering on real filters, incremental merges with a lookback, workload isolation so backfills can't starve delivery queries, cost per consumer — and validation gates that catch shape changes before clients do.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    },
+    {
+     "title": "Incremental with a lookback window for late data",
+     "lang": "dbt · Snowflake merge",
+     "code": "{{ config(materialized='incremental', unique_key='claim_id') }}\n\nselect * from {{ ref('stg_claims') }}\n\n{% if is_incremental() %}\n  -- Reprocess a small window so late-arriving claims\n  -- still land; the merge on unique_key dedupes them.\n  where encounter_date >= (\n      select dateadd(day, -3, max(encounter_date)) from {{ this }}\n  )\n{% endif %}",
+     "explain": [
+      "is_incremental() is true only on runs after the first; the first run builds the full table, later runs merge just the new slice on unique_key.",
+      "The lookback is the scar tissue: a naive max-date filter drops claims that arrive late. Reprocessing 3 days and merging is cheap insurance — say that trade explicitly."
+     ]
+    },
+    {
+     "title": "At 5x: cluster on the real filter columns",
+     "lang": "Snowflake SQL",
+     "code": "-- The next lever once staging is typed columns:\n-- physically order by what queries actually filter on,\n-- so partition pruning can skip most of the table.\nalter table stg_claims\n  cluster by (encounter_date, provider_id);\n\n-- Verify in the query profile: partitions scanned vs\n-- partitions total. That ratio is the pruning story.",
+     "explain": [
+      "Clustering only works because the columns are real typed columns now — you can't cluster on a path inside a VARIANT blob. That's the compounding payoff of extract-once.",
+      "Name the measurement: partitions scanned vs total in the query profile, not just wall-clock time."
+     ]
+    },
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Claims pipeline — exact details",
+    "numbers": [
+     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
+     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
+     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
+     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
+    ],
+    "names": [
+     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
+     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
+     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
+     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
+     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
+     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
+    ],
+    "steps": [
+     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
+     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
+     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
+     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
+     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
+     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
+     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
+    ],
+    "probes": [
+     {
+      "q": "Why not just a bigger warehouse?",
+      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”"
+     },
+     {
+      "q": "What does a missing field do?",
+      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”"
+     },
+     {
+      "q": "How do you know the fix caused the improvement?",
+      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”"
+     },
+     {
+      "q": "What's the grain of each model?",
+      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”"
+     },
+     {
+      "q": "Late-arriving claims?",
+      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”"
+     }
+    ]
+   }
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Assumptions stated before architecture",
+    "Raw zone immutable + reprocessable",
+    "Latency need justifies batch vs stream"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Assumptions first (events/sec, retention, latency need). Append-only raw zone partitioned by event_date/hour, event_id dedupe, sessionize in batch/stream depending on latency, aggregate marts for dashboards.",
+   "id": "design-playback-ingest",
+   "level": 3,
+   "minutes": 20,
+   "prompt": "Design ingestion for playback heartbeats from millions of clients: schema, partitioning, dedupe, sessionization downstream, and the metrics layer. State your volume assumptions out loud before designing.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Assume + state: volume, latency need, retention. Raw: append-only, partitioned by event_date (hour if volume), schema-versioned payloads. Clean: dedupe on event_id keep-latest, typed columns. Sessionize: window-function pattern (SQL exercise) in batch, or streaming state if minutes-latency is truly needed. Serve: pre-aggregated marts; raw kept for reprocessing.",
+   "tags": [
+    "design",
+    "ingestion",
+    "top-tier"
+   ],
+   "title": "Design playback event ingestion at scale",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Partition-scoped, not full-table rebuild by default",
+    "Shadow + validation before cutover",
+    "Rollback path exists"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Partition-scoped reruns (date-parameterized), idempotent writes, shadow table + compare, then swap/merge. Backfill-friendly = deterministic, parameterized by date, no dependence on today.",
+   "id": "design-backfill",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "A bug corrupted 3 months of a daily mart. Design the backfill: how you scope it, run it safely alongside production, validate, and cut over. What makes a pipeline backfill-friendly by design?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Scope: affected partitions only (by event_date). Run: date-parameterized job into shadow/staging, throttled so prod keeps its SLA. Validate: counts + sums vs source, spot-check known days. Cut over: partition swap / merge; keep old copy for rollback. By design: idempotent, deterministic, date-parameterized.",
+   "tags": [
+    "backfill",
+    "idempotency"
+   ],
+   "title": "Backfill strategy without breaking prod",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Checks placed per layer with reasons",
+    "Block vs warn decided explicitly",
+    "Reconciliation is numeric, stage to stage"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Counts at every stage, grain/fan-out checks, dedup and late-row handling, amount reconciliation, stop-on-failure before delivery. Freshness and volume anomaly checks at the source.",
+   "id": "design-data-quality",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Design the quality layer for a client delivery pipeline: which checks run where (source, staging, mart, pre-delivery), what blocks delivery vs warns, and how counts reconcile stage to stage. Use your DAG Factory validation pattern as the spine.",
+   "script": {
+    "close": "So: freshness and contracts at the source, key and grain tests in staging, reconciliation in the mart, a stop-on-failure gate before delivery — with block-versus-warn decided by whether money or counts are wrong.",
+    "open": "I will design this around the pattern I actually ran: the DAG Factory validation gates on client deliveries. The principle is that quality checks live at every layer, each layer checking what it is positioned to know, and the pre-delivery gate can stop the delivery. Counts at every stage are the spine.",
+    "talk": [
+     "At the source: freshness — is data arriving on schedule — volume against history, and a schema contract, because a renamed field in a JSON payload extracts as NULL rather than erroring, and I want that caught at the boundary. In staging: not_null and unique on the keys, accepted values on status, relationships to dimensions. In the mart: reconciliation — sums and counts tie back to staging, because a mart that does not reconcile is a mart that is lying politely.",
+     "Block versus warn is a deliberate policy. Money and count breaks block: if amounts do not reconcile or grain fans out, the delivery stops, full stop — we caught a real case where DECIMAL(10,2) versus FLOAT rounding made two models disagree on amounts, and that is exactly a block-the-delivery bug. Cosmetic drift warns: a new status value that is handled, a volume wobble inside tolerance. If everything blocks, people start overriding; if nothing blocks, the gate is decoration.",
+     "And the reconciliation is numeric, stage to stage: rows in, rows out, rows quarantined and why, at every stage. When something breaks at 3 a.m., those counts tell you which stage and what kind of break before you open a single query."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "Source: freshness, volume vs history, schema contract. Staging: not_null keys, unique grain, accepted values. Mart: relationships, reconciliation sums vs staging. Pre-delivery gate: counts reconcile end to end; failure stops delivery (your DAG Factory pattern). Warn vs block: cosmetic drift warns, money/count breaks block.",
+   "tags": [
+    "data-quality",
+    "dbt",
+    "your-work"
+   ],
+   "title": "Data quality: tests, freshness, reconciliation",
+   "topic": "Data quality",
+   "track": "System Design",
+   "highLevel": [
+    "“Design around the pattern I ran — DAG Factory validation gates, checks at every layer, counts as the spine. Source: freshness, volume, schema contract, because a renamed JSON field extracts as NULL silently. Staging: not_null and unique keys, accepted values, relationships. Mart: reconciliation back to staging. Block versus warn is policy: money and count breaks stop the delivery — DECIMAL versus FLOAT taught us that — cosmetic drift warns. If everything blocks, people override; if nothing blocks, the gate is decoration.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — checks at every layer",
+     "paragraphs": [
+      "“I'll design this around the pattern I actually ran: the DAG Factory validation gates on client deliveries. The principle is that quality checks live at every layer, each layer checking what it's positioned to know, and the pre-delivery gate can stop the delivery. Counts at every stage are the spine — rows in, rows out, rows quarantined and why, at every stage — because when something breaks at 3 a.m., those counts tell you which stage and what kind of break before you open a single query.”"
+     ]
+    },
+    {
+     "heading": "Source and staging: contracts and keys",
+     "paragraphs": [
+      "“At the source: freshness — is data arriving on schedule, checked against a loaded_at timestamp with warn and error thresholds. Volume against history, because a source that silently halves is a break even if every row is well-formed. And a schema contract, because a renamed field in a JSON payload extracts as NULL rather than erroring, and I want that caught at the boundary, not discovered in a mart. In staging: not_null and unique on the keys, accepted values on status, relationships from provider_id to the provider dimension. Those tests guard the extract-once boundary on the claims pipeline, and they're load-bearing precisely because of that silent-NULL behavior.”"
+     ]
+    },
+    {
+     "heading": "Mart reconciliation and block-versus-warn",
+     "paragraphs": [
+      "“In the mart: reconciliation. Sums and counts tie back to staging, because a mart that doesn't reconcile is a mart that's lying politely. Grain checks — rows versus distinct grain keys — because fan-out inflates every amount downstream while totals still look plausible. Amount reconciliation between models that should agree, which I care about from experience: two models once disagreed on amounts because one side was DECIMAL(10,2) and the other FLOAT, rounding differently, and only the comparison caught it.”",
+      "“Block versus warn is a deliberate policy, decided in advance. Money and count breaks block: if amounts don't reconcile or grain fans out, the delivery stops, full stop — a late delivery is a conversation, wrong numbers at a client are a trust event. Cosmetic drift warns: a new status value that's handled, a volume wobble inside tolerance. If everything blocks, people start overriding and the gate becomes theater; if nothing blocks, the gate is decoration. The policy is what makes the mechanism survivable.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“So: freshness and contracts at the source, key and grain tests in staging, reconciliation in the mart, a stop-on-failure gate before delivery — with block-versus-warn decided by whether money or counts are wrong, and counts at every stage so every failure arrives with numbers attached.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    },
+    {
+     "title": "Source freshness + singular reconciliation test",
+     "lang": "dbt · sources YAML + singular test SQL",
+     "code": "# models/staging/sources.yml\nsources:\n  - name: raw\n    tables:\n      - name: claims\n        loaded_at_field: _loaded_at\n        freshness:\n          warn_after:  {count: 6,  period: hour}\n          error_after: {count: 24, period: hour}\n\n-- tests/assert_mart_reconciles.sql\n-- Singular test: passes when it returns NO rows.\nselect 'amount_mismatch' as failure\nwhere abs(\n    (select sum(amount) from {{ ref('mart_claims') }})\n  - (select sum(amount) from {{ ref('stg_claim_services') }})\n) > 0.01",
+     "explain": [
+      "Freshness guards the source: a stale source fails loudly instead of producing confidently wrong marts.",
+      "The singular test expresses what generic tests can't: mart money must tie back to staging money. This is the DECIMAL-vs-FLOAT lesson encoded as a test.",
+      "Severity is policy: keys and money are errors that block; cosmetic drift warns. If everything blocks, people override; if nothing blocks, tests are decoration."
+     ]
+    },
+    {
+     "title": "Localize it: join both models, flag, count, sample",
+     "lang": "SQL · reconciliation",
+     "code": "select\n    case\n        when a.transaction_id is null then 'only in B'\n        when b.transaction_id is null then 'only in A'\n        when a.amount <> b.amount     then 'amount mismatch'\n        else 'match'\n    end                              as verdict,\n    count(*)                         as n,\n    sum(abs(a.amount - b.amount))    as total_diff\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\ngroup by 1;\n\n-- Then sample the mismatches and READ the pattern:\n-- cent-level differences = rounding, not logic.",
+     "explain": [
+      "Full outer join, not inner: ids present on only one side are a different bug (filter, dedup, late rows) and an inner join hides them.",
+      "The pattern is the diagnosis: tiny cent-level diffs point at rounding/types; big or structured diffs would point at logic or missing rows.",
+      "Count and sum the disagreement before sampling — 'how many, how much' is what a stakeholder actually needs."
+     ]
+    },
+    {
+     "title": "Count at every stage; failure stops the delivery",
+     "lang": "Python · Airflow validation task",
+     "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
+     "explain": [
+      "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
+      "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
+      "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
+     ]
+    }
+   ],
+   "details": {
+    "title": "DAG Factory + validation gates — exact details",
+    "numbers": [
+     "Pattern per delivery: land → transform → validate → deliver. Same shape, every client.",
+     "Counts at every stage: landed, transformed, delivered — in vs out, with filter/dedup/late subtracted explicitly.",
+     "Fan-out check: rows_out must equal count(distinct grain key). Amount gate: mismatch count = 0.",
+     "Policy: validation failure stops the delivery. No file goes out. Late = conversation; wrong = trust event."
+    ],
+    "names": [
+     "Config per delivery: client, source, grain key (e.g. transaction_id), amount column. New client = config entry, not a hand-built DAG.",
+     "Generation: build_delivery_dag(cfg) in a loop, registered in globals() for Airflow discovery.",
+     "Gate failure: raise (AirflowFailException in the reference) — validate task fails, deliver task downstream never runs.",
+     "Legitimate count changes, named: filtered, deduped, late-held. Anything else breaking counts is a bug.",
+     "Gate set, all three: stage counts, grain/fan-out check, amount reconciliation.",
+     "Proof case: gate caught DECIMAL(10,2) vs FLOAT amount disagreement inside the pipeline, before the client."
+    ],
+    "steps": [
+     "1. Problem: hand-built DAGs drift — one client gets a check another doesn't; 'what does this delivery validate?' has no concrete answer.",
+     "2. Generate DAGs from config: one pattern, checks built into the pattern, identical for every delivery.",
+     "3. Count at every stage; account filter/dedup/late explicitly so a count break unambiguously means bug.",
+     "4. Grain check: rows vs distinct grain keys catches fan-out inflating every amount downstream.",
+     "5. Amount reconciliation before delivery: join models that should agree, count disagreements including one-sided ids.",
+     "6. Stop-on-failure policy, communicated before it bites: stop with counts and a diagnosis, fix, redeliver provably complete.",
+     "7. Keep claims honest: describe pattern and checks concretely; no invented client counts or savings percentages."
+    ],
+    "probes": [
+     {
+      "q": "What does 'validation' concretely mean here?",
+      "a": "“Three gates: row counts at every stage, grain check rows vs distinct keys, amount reconciliation. Failure stops the delivery.”"
+     },
+     {
+      "q": "Counts legitimately change though — filters?",
+      "a": "“Filter, dedup, and late-row cases are subtracted explicitly by name. That's what makes a remaining count break mean bug, not 'probably fine'.”"
+     },
+     {
+      "q": "Why stop the delivery instead of warn?",
+      "a": "“A late delivery is a conversation; wrong numbers at a client are a trust event. A warning in a log nobody reads is decoration.”"
+     },
+     {
+      "q": "Did the gates ever catch anything real?",
+      "a": "“Yes — two models disagreeing on amounts, DECIMAL(10,2) versus FLOAT rounding apart. Caught inside the pipeline, not at the client.”"
+     },
+     {
+      "q": "What if you were overruled on shipping?",
+      "a": "“I'd want the override in writing with the risk stated — that's the other half of pushing back professionally.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“Make the safe path the default path: one pattern, gates with real counts, clients stop being our QA department.”"
+     }
+    ]
+   }
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Write vs read pattern contrast",
+    "History: OLTP overwrites, OLAP keeps",
+    "CDC as the bridge, with lag acknowledged"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "OLTP: normalized, point reads/writes, integrity first. OLAP: denormalized, scans/aggregates, history kept. CDC streams changes out without hammering prod; the warehouse reshapes for analysis.",
+   "id": "design-prod-vs-analytical",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Why is the OLTP schema wrong for analytics and vice versa? Cover normalization, write patterns, query patterns, and where CDC + a warehouse resolves the tension.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "OLTP: 3NF, small transactions, current state, integrity. OLAP: star/OBT, big scans, history + aggregates, read-optimized. Bridge: CDC (log-based) -> landed raw -> modeled marts. Anti-pattern: analytical queries on prod replicas with OLTP schema; joins and history fight you the whole way.",
+   "tags": [
+    "oltp",
+    "olap",
+    "top-tier"
+   ],
+   "title": "Production vs analytical data modeling",
+   "topic": "Architecture",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "As-of join semantics",
+    "Leakage example concrete",
+    "Training-serving skew prevention"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Point-in-time join: feature values effective at label time, not latest. Leakage: features computed with future data inflate offline metrics. Online store serves same definitions at low latency; skew = offline/online logic diverging.",
+   "id": "design-feature-store",
+   "level": 3,
+   "minutes": 14,
+   "prompt": "Design training data for a churn model: features as of prediction time, no leakage from the future. Cover point-in-time joins, offline/online consistency, and why training-serving skew happens.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Offline: point-in-time correct joins (feature timestamp <= prediction timestamp, latest value as of then). Online: low-latency store, same feature definitions from one codebase/registry. Leakage guard: as-of semantics + label window after feature window. Skew guard: shared definitions, log served features for training comparison.",
+   "tags": [
+    "ml",
+    "feature-store",
+    "top-tier"
+   ],
+   "title": "Feature store and point-in-time correctness",
+   "topic": "ML data",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Assignment vs exposure distinguished",
+    "ITT principle",
+    "Stable randomization unit"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Log assignment (unit, variant, timestamp) immutably; analyze by assigned variant (intention-to-treat), exposure-filtered as secondary. Consistent hashing on stable user id. Pre-register metrics/duration; sequential testing if peeking.",
+   "id": "design-experimentation",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Design A/B test measurement: randomization unit, assignment logging, exposure events, metric computation without peeking bias. What breaks when users cross devices or assignment happens before exposure?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Assign: hash(user_id, experiment) -> variant, logged once, immutable. Expose: event when user actually sees treatment. Analyze: intention-to-treat by assignment; exposure analysis secondary (selection bias risk). Metrics pre-registered; guardrails + duration fixed or sequential methods for peeking.",
+   "tags": [
+    "experimentation",
+    "analytics",
+    "top-tier"
+   ],
+   "title": "Experimentation data: assignment and exposure",
+   "topic": "Analytics",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Snapshot+stream consistency point",
+    "Per-key ordering + position dedupe",
+    "Delete and schema-change handling"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Snapshot then stream from a consistent log position. Apply changes in order per key, dedupe/merge on primary key + log position, tombstone deletes. Schema change events pause/route for handling. Offsets checkpointed after apply.",
+   "id": "design-cdc-pipeline",
+   "level": 3,
+   "minutes": 14,
+   "prompt": "Design log-based CDC from a production Postgres to the warehouse: initial snapshot, streaming changes, ordering, deletes, schema changes, and exactly how the target table stays correct through restarts.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Snapshot at log position P, then stream changes > P. Land raw change events (op, before/after, position). Apply: merge on PK keeping highest position; deletes as tombstones/flags. Restart: resume from checkpointed position; replay absorbed by idempotent merge. Schema changes: registry/contract gate before apply.",
+   "tags": [
+    "cdc",
+    "design",
+    "top-tier"
+   ],
+   "title": "CDC pipeline from OLTP to warehouse",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Single definition, code-reviewed",
+    "Grain/dimensions part of definition",
+    "Versioning + restatement policy"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Metrics defined once in code (dbt metrics/semantic models), versioned in git, tested. Query API compiles metric+dimensions to SQL. Definition changes versioned; historical restatement is an explicit decision, communicated.",
+   "id": "design-metrics-layer",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Every dashboard redefines revenue. Design the semantic layer: metric definitions as code, dimensions, access control, caching/pre-aggregation, and how a definition change rolls out without silently rewriting history.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Definitions in code: metric = expression + grain + allowed dimensions + owner; reviewed like code. Serving: semantic API compiles to warehouse SQL; pre-aggregations cached for hot metrics. Change management: versioned definitions, changelog, restatement decided explicitly, not by accident.",
+   "tags": [
+    "metrics",
+    "semantic-layer",
+    "top-tier"
+   ],
+   "title": "Design a metrics layer / semantic layer",
+   "topic": "Analytics",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Semantics beyond schema",
+    "CI enforcement at producer",
+    "Versioning/migration path"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Contract: schema + field semantics + freshness/volume SLA + owner, versioned; producer CI validates changes against it; breaking change = new version. Contracts do not fix wrong-but-valid data — quality tests still needed.",
+   "id": "design-data-contracts",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Upstream keeps breaking your pipeline with silent schema/semantics changes. Design a data contract: schema, semantics, SLAs, versioning, and enforcement in CI. What does the contract not solve?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Contract contents: schema, semantics per field, freshness/volume expectations, owner, version. Enforcement: producer CI checks compatibility; consumer tests verify on ingest. Breaking change ships as new version with migration window. Valid-but-wrong data still needs DQ checks.",
+   "tags": [
+    "contracts",
+    "governance"
+   ],
+   "title": "Data contracts between producers and consumers",
+   "topic": "Architecture",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Isolation vs efficiency tradeoff",
+    "RLS correctness burden",
+    "Per-tenant delete/export story"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Shared + tenant_id: cheapest, RLS must be airtight, noisy-neighbor risk. Schema/db per tenant: strong isolation, more objects to manage, per-tenant cost attribution easy. Regulated clients often force physical isolation.",
+   "id": "design-multi-tenancy",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "One platform serves many clients' deliveries. Isolation options: database/schema per tenant vs shared tables with tenant_id + row-level security. Cover blast radius, cost, onboarding, and the query that must never leak across tenants.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Shared tables + tenant_id + row access policies: efficient, isolation depends on policy correctness. Schema/database per tenant: strong blast-radius limits, simpler per-tenant backup/delete, more ops. Decide by regulation, tenant count/size variance, and deletion/export requirements.",
+   "tags": [
+    "multi-tenancy",
+    "security",
+    "top-tier"
+   ],
+   "title": "Multi-tenant data platform isolation",
+   "topic": "Architecture",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Measurable SLIs per dimension",
+    "Burn-rate alerting",
+    "Error budget as prioritization tool"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "SLI: % of days ready by 7 a.m. with reconciliation passing. Error budget: allowed misses per quarter; burning fast alerts earlier than a single miss. Freshness measured on data timestamp, not job end time.",
+   "id": "design-slo-freshness",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Define SLOs for a daily mart: freshness (ready by 7 a.m.), completeness, correctness. How do you measure each, alert on burn rate, and decide when to stop feature work for reliability?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SLIs: ready-by time, row-count completeness vs source, reconciliation pass rate. SLO: e.g. 99% of days ready by 07:00 complete. Alert on error-budget burn (fast burn = page), not every single late run. Budget exhausted -> reliability work preempts features.",
+   "tags": [
+    "slo",
+    "reliability"
+   ],
+   "title": "Pipeline SLOs: freshness, completeness, error budgets",
+   "topic": "Reliability",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Minimization first",
+    "Tokenization with key separation",
+    "Deletion propagation incl. backups"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Minimize: do not land what analytics does not need. Tokenize/hash identifiers with a separately-held key; mask in lower environments. Deletion: crypto-shredding or targeted deletes propagated through layers + backups expiry — design for it before the request arrives.",
+   "id": "design-privacy-pii",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Patient identifiers flow into the warehouse. Design minimization, masking/tokenization for analytics, access tiers, and honoring a deletion request across raw, modeled, and backup layers.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Minimize at ingestion; classify PII columns. Tokenize identifiers (key in separate vault); analytics joins on tokens, re-identification restricted and audited. Deletion: propagate deletes raw->marts; backups expire on schedule or crypto-shred per-subject keys. Dev/test: masked/synthetic data only.",
+   "tags": [
+    "privacy",
+    "pii",
+    "top-tier"
+   ],
+   "title": "PII handling: masking, tokenization, deletion",
+   "topic": "Privacy",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Least privilege by role",
+    "Row + column policy mechanics",
+    "Audit and grant expiry"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Least-privilege roles by function; row policies filter by region claim; masking policies hide sensitive columns by role. Service accounts per pipeline. Audit query history; access reviews expire grants.",
+   "id": "design-access-control",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Design access for analysts, data scientists, and client-facing dashboards on one warehouse: roles, row access policies by region, column masking for amounts, and break-glass/audit.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Roles: analyst (marts), scientist (silver+), dashboard service account (specific marts only), pipeline roles (write own schemas). Row access policy: region filter by role mapping. Masking policy: amount visible only to finance role. Audit: query history + periodic access review.",
+   "tags": [
+    "security",
+    "rbac"
+   ],
+   "title": "Warehouse access control: RBAC, row/column policies",
+   "topic": "Security",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Model vs column lineage honesty",
+    "Ownership metadata required",
+    "Impact analysis before change"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "dbt manifest gives model-level lineage; column-level needs parsing/runtime capture. Catalog: owner, description, freshness, quality status per table. Impact analysis = traverse downstream graph before approving the rename.",
+   "id": "design-lineage-catalog",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "A source column is being renamed. How do you find everything downstream that breaks? Design lineage capture (dbt DAG, column-level where possible), catalog metadata, and ownership.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Lineage from dbt DAG + warehouse query history; column-level where tooling supports it. Catalog per table: owner, description, grain, freshness, DQ status, PII classification. Rename workflow: downstream impact list generated from lineage; owners notified; contract versioned.",
+   "tags": [
+    "lineage",
+    "catalog",
+    "governance"
+   ],
+   "title": "Lineage, catalog, and impact analysis",
+   "topic": "Governance",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "RPO vs RTO distinguished",
+    "Rebuild-from-raw as strategy",
+    "Restore testing"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "RPO: acceptable data loss window; RTO: time to restore service. Immutable raw landing + code-as-config means marts are rebuildable — raw retention is the insurance. Time travel covers accidental deletes within its window only.",
+   "id": "design-disaster-recovery",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "The warehouse region goes down / a table is dropped. Define RPO and RTO for analytical data, and the mechanisms: time travel, backups, cross-region replication, rebuild-from-raw. Which layer is your real insurance?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "RPO/RTO set per tier (raw vs marts vs dashboards). Mechanisms: time travel (short window), snapshots/ backups, cross-region replication for critical. Real insurance: immutable raw data + versioned transformation code -> rebuild everything. Test restores; untested backup = hope.",
+   "tags": [
+    "dr",
+    "reliability",
+    "top-tier"
+   ],
+   "title": "Backup, DR, RPO/RTO for data platforms",
+   "topic": "Reliability",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Measure before optimizing",
+    "Compute before storage",
+    "Cost attribution mechanism"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Measure first (credits by warehouse/query/user). Biggest levers usually: idle compute, oversized warehouses, full-refresh jobs that could be incremental, unpruned scans. Tag workloads for chargeback/showback.",
+   "id": "design-cost-optimization",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Cut warehouse spend 30% without hurting SLAs. Rank the levers: warehouse sizing/autosuspend, incremental over full refresh, clustering/pruning, pre-aggregation, storage lifecycle, query discipline. How do you attribute cost to teams?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Measure: metering history by warehouse/user/query. Levers ranked by typical impact: 1. Autosuspend + right-size (idle/oversized compute) 2. Incremental instead of full refresh 3. Pruning/clustering on hot tables 4. Pre-aggregate dashboard queries 5. Storage lifecycle (cold data to cheaper tiers) Attribute via separate warehouses/tags per team.",
+   "tags": [
+    "cost",
+    "snowflake"
+   ],
+   "title": "Data platform cost optimization",
+   "topic": "Cost",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Pre-aggregation granularity choice",
+    "Freshness honesty in UI",
+    "Batch truth vs stream approximation"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Stream into minute-level pre-aggregates (not raw scans per chart load); serving store optimized for point/range reads; dashboard shows data-as-of timestamp. Nightly batch recomputes truth and corrects drift; live is approximate until reconciled.",
+   "id": "design-realtime-dashboard",
+   "level": 3,
+   "minutes": 14,
+   "prompt": "Product wants playback metrics 'live' on a dashboard. Design from event stream to chart: pre-aggregation granularity, serving store, freshness labeling, and the batch reconciliation that keeps live numbers honest.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Stream -> windowed aggregates (1-min, by title/region) -> serving store (OLAP/cache) -> dashboard reads aggregates only, never raw events. Freshness label: data as of HH:MM:SS on the chart. Batch reconciliation recomputes the day exactly; discrepancies investigated, live path corrected.",
+   "tags": [
+    "streaming",
+    "dashboard",
+    "top-tier"
+   ],
+   "title": "Near-real-time dashboard architecture",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Four principles correct",
+    "Platform prerequisite named",
+    "Honest critique, concept labeled"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Principles: domain ownership, data as product, self-serve platform, federated governance. Works when domains have engineering maturity; fails when it just renames silos without platform investment or standards.",
+   "id": "design-data-mesh",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Explain data mesh's four principles and critique it: when does domain ownership of data products beat a central DE team, and when is it organizational cosplay? Concept — no claimed experience.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Domain-oriented ownership: teams publish data products with contracts/SLOs. Self-serve platform: paved-road ingestion/quality/ catalog so domains can actually deliver. Federated governance: global standards (security, interoperability), local implementation. Critique: without platform + standards, mesh = silos with new vocabulary.",
+   "tags": [
+    "data-mesh",
+    "top-tier"
+   ],
+   "title": "Data mesh: domains, products, federated governance",
+   "topic": "Architecture",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Replay as the dividing line",
+    "Consumer model difference",
+    "Use-case mapping correct"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Queue: message consumed once, deleted; competing consumers scale work; no replay. Log: retained, offsets per consumer group, replay/reprocess, multiple independent consumers. DE ingestion usually wants the log; task dispatch wants the queue.",
+   "id": "design-queue-vs-log",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "When is a work queue (SQS-style) right and when a retained log (Kafka-style)? Cover replay, multiple consumers, ordering, retention, and backpressure behavior.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Queue: consume-and-delete, competing consumers, visibility timeout/redelivery, no replay. Log: retention + offsets; many consumer groups read independently; replay for reprocessing. Ingestion/analytics: log. Job/task dispatch: queue. Ordering: log per partition; queue generally none.",
+   "tags": [
+    "kafka",
+    "queues",
+    "top-tier"
+   ],
+   "title": "Queue vs log: RabbitMQ/SQS vs Kafka semantics",
+   "topic": "Distributed systems",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Key generated once at source",
+    "Enforcement point at sink",
+    "Derived-key collision caveat"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Client-generated UUID per event, carried through every hop; dedupe/merge on it at write. No stable id: hash of natural key fields (user, title, timestamp, type) — collision and clock-skew caveats stated.",
+   "id": "design-idempotency-keys",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Trace an event_id from client generation through ingestion, storage, and aggregation. Where must uniqueness be enforced, what if clients cannot generate stable ids, and how do you derive a deterministic key from content?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Generate event_id at source (UUID), immutable across retries/replays. Enforce at sink: MERGE/dedupe on event_id. Fallback deterministic key: hash(user_id, title_id, event_time, event_type) — same event, same key; risk: legitimately identical events collapse. Aggregates computed from deduped table only.",
+   "tags": [
+    "idempotency",
+    "design"
+   ],
+   "title": "Idempotency keys end to end",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Dedupe on event_id; double-send absorbed and detected",
+    "Watch-time definition capped per heartbeat interval",
+    "Numerator/denominator stored, ratios computed at read",
+    "Late data reprocesses partitions idempotently; freshness SLO per layer"
+   ],
+   "context": "Hypothetical: 200M playback events/day from TVs/phones; heartbeat every 10s; metrics: startup time, rebuffer ratio, watch hours, by title/device/region, hourly freshness.",
+   "followUp": "A client bug double-sends heartbeats for a day — how do metrics stay correct, and how do you detect it?",
+   "hint": "Immutable raw log keyed by event_id; dedupe on event_id at ingestion into the modeled layer; sessionize on (user, device) with gap logic; watch time from heartbeat intervals capped per interval so duplicates/gaps cannot inflate. Partition by event date, cluster by title/device for the metric queries.",
+   "id": "design-tt-playback-metrics",
+   "level": 3,
+   "minutes": 35,
+   "prompt": "Timed, 35 min. Full design: ingestion, dedupe, sessionization, late/out-of-order heartbeats, metric definitions that cannot be gamed by double-counting, storage layout, and cost. Mark the concept boundary honestly — this is design reasoning, not a system you operated. Follow-up: a client bug double-sends heartbeats for a day — how do metrics stay correct, and how do you detect it?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Ingestion: clients -> Kafka (keyed by user/device for order within a session) -> raw immutable zone partitioned by event date. Every event carries event_id; dedupe on event_id when building the modeled layer, so client retries and double-sends are absorbed, not counted. That is the answer to the double-send follow-up, plus a volume anomaly alert per client version to detect it. Sessionization: gap-based (30 min) over deduped events per (user, device), event_time ordered, with a lateness window (heartbeats up to a few hours late reprocess their date partition idempotently). Metrics defined to resist inflation: watch time = sum of heartbeat intervals each capped at the heartbeat period, so a gap or duplicate cannot mint watch hours. Rebuffer ratio = rebuffer seconds / watch seconds, stored as numerator and denominator, never a precomputed ratio. Startup time from play-request to first frame, percentiles via approximate quantile sketches that merge across partitions. Storage/cost: columnar, partitioned by date, clustered by the metric dimensions; hourly incremental merges into aggregates, daily full reconciliation against raw counts. Freshness SLO stated per layer, with counts reconciling stage to stage before aggregates publish.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "streaming",
+    "metrics",
+    "sessionization"
+   ],
+   "title": "Design: playback QoE metrics pipeline at scale",
+   "topic": "Pipeline design",
+   "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "OLTP owns the booking transaction; platform reflects, never decides",
+    "One CDC path feeding serving + warehouse (no dual writes)",
+    "Point-in-time correctness for ranking training data",
+    "Eventual consistency consequence stated (failed attempt, not double-booking)"
+   ],
+   "context": "Hypothetical: lodging marketplace; listings, calendars (availability/pricing), search impressions, bookings. Search ranking needs fresh availability; analytics needs correct history.",
+   "followUp": "Double-booking race — where is the source of truth, and what does the data platform owe that transaction?",
+   "hint": "OLTP is the transactional source of truth; CDC streams changes to both a low-latency serving index (search/availability) and the warehouse. Warehouse keeps SCD2 listing/calendar history; serving keeps current state only. The data platform never decides bookings — it reflects committed transactions.",
+   "id": "design-tt-marketplace-search-data",
+   "level": 3,
+   "minutes": 35,
+   "prompt": "Timed, 35 min. Two consumers with opposite needs: ranking/serving (fresh, point lookups) and analytics (historical, correct). Design ingestion (CDC from OLTP), the serving store, the warehouse model, and how a booking instantly blocks dates everywhere. Mark the concept boundary honestly. Follow-up: double-booking race — where is the source of truth, and what does the data platform owe that transaction?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Source of truth: OLTP booking transaction with row locks / constraints on (listing, date) — double-booking is prevented there, not in the data platform. The platform job is faithful, fast reflection of committed changes. CDC (log-based) from OLTP -> stream -> two sinks: 1. Serving: search index + availability store keyed by listing, current state only, seconds-level freshness. Calendar blocks from a booking appear via the same CDC path as price changes; one mechanism, no dual writes. 2. Warehouse: immutable raw CDC landing, then modeled tables — listing dimension SCD2, calendar fact at (listing, date) grain with price/availability status, booking fact, search impression fact joined to outcomes for ranking training data (point-in-time correct: features as of impression time, not as of training time). Consistency story: serving is eventually consistent with OLTP by seconds; the booking write path re-checks OLTP, so stale search results cause a failed booking attempt, never a double-booking. Reconciliation jobs compare CDC-applied counts/checksums against OLTP snapshots; gaps replay from the log. Privacy: guest PII tokenized in analytics, raw access restricted and audited.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "cdc",
+    "serving",
+    "marketplace"
+   ],
+   "title": "Design: marketplace search & availability data platform",
+   "topic": "Architecture",
+   "track": "System Design"
+  }
+ ],
+ "generator": {
+  "followUps": [
+   "What is the cost story? — compute per query/run, storage of raw plus modeled, and which lever (pruning, incremental, right-sizing) moves it most.",
+   "What breaks first, and how do you know? — name the failure, the metric or count that reveals it, and the gate that stops it reaching consumers.",
+   "Why not the simpler thing? — defend batch over streaming, full refresh over incremental, or the reverse, from the latency and correctness requirements you stated."
+  ],
+  "topicTalk": {
+   "System Design:Architecture": "Architecture tradeoffs get named as costs, not slogans: duplicate logic, operational burden, replay-ability, and what correctness you are buying or giving up with each option.",
+   "System Design:Pipeline design": "Pipeline design narration: immutable raw zone so anything can be reprocessed, event-time partitioning, idempotent partition-scoped reruns, lookback windows for late data, and validation counts that reconcile stage to stage.",
+   "System Design:Reliability": "Reliability is designing the failure path before the happy path: idempotent writes, replayable inputs, gates that stop bad output, and a rollback that is a procedure rather than a hope."
+  },
+  "trackOpen": [
+   "Let me state my assumptions out loud first — volume, latency need, retention, correctness bar — because the right design changes completely with those numbers.",
+   "Before drawing boxes: what does the consumer actually need, how fresh, and what breaks if it is wrong? Then the architecture.",
+   "I will go requirements, then the simplest design that meets them, then what I would add as scale or latency demands it."
+  ]
+ },
+ "track": "System Design"
+}

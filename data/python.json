@@ -1,1 +1,1120 @@
-{"exercises":[{"anchor":"Your work","checks":["No KeyError path: .get() everywhere","Bad rows counted/quarantined, not silently dropped or fatal","Missing encounter yields None ids, stated as a choice"],"context":"records: list of dicts shaped like the RAW_CLAIMS payload — claim_id, encounter{encounter_id, ...}, services[{code, amount}]","followUp":null,"hint":".get() with defaults at every level. Decide explicitly: skip, default, or quarantine-and-count. Interviewers listen for the decision, not just the code.","id":"py-flatten-services","level":2,"minutes":12,"prompt":"Write Python that returns a flat list of service rows: claim_id, encounter_id, service_code, amount. Handle: no services array, a service with missing amount, a record with missing encounter. One bad record must not kill the batch — say what you do with it instead.","script":{"close":"So: flatten with .get() everywhere, None where an id is missing, quarantine-and-count where the amount is missing — and the caller decides what bad-row rate stops the delivery.","open":"This shape is familiar — it's the claims payload: a claim, an encounter nested inside it, and a services array where each service has a code and an amount. The job is one flat row per service. The interesting part isn't the happy path, it's deciding what happens to the records that don't fit the shape, because in production they always exist.","talk":["I'd use .get() with defaults at every level so there's no KeyError path: no services array means no rows for that claim, missing encounter means the encounter_id comes out as None — and I'd say out loud that that's a choice, because the alternative is dropping the claim's services entirely, which loses money rows over a missing id.","A service with a missing amount is different: amount is the measure, so a row without it is worse than no row — it would silently understate totals. That one I quarantine: skip it, but count it, and return the count alongside the rows. One bad record must not kill the batch, but it also must not vanish silently. The count is what lets a validation gate or an alert notice when 'a few bad records' becomes 'the source changed shape'.","That's the same philosophy as the pipeline work: counts at every stage, quarantine with accounting, fail loudly at the gate rather than quietly in the totals."]},"scriptKind":"bespoke","solution":"def flatten(records):\n    rows, bad = [], 0\n    for r in records:\n        encounter = r.get(\"encounter\") or {}\n        for svc in r.get(\"services\") or []:\n            if svc.get(\"amount\") is None:\n                bad += 1\n                continue\n            rows.append({\n                \"claim_id\": r.get(\"claim_id\"),\n                \"encounter_id\": encounter.get(\"encounter_id\"),\n                \"service_code\": svc.get(\"code\"),\n                \"amount\": svc[\"amount\"],\n            })\n    return rows, bad","tags":["json","flatten","your-work"],"title":"Flatten nested services, survive bad records","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["Generator, constant state, no list of all rows","Final session yielded after the loop","Unsorted: external sort / PySpark groupBy, shuffle cost named"],"context":"Log file of user_id,event_time,title sorted by (user_id, event_time). Too big to load.","followUp":null,"hint":"Keep only current user, session start, last event time, count. Yield on user change or gap > 30; yield the last session at EOF. Unsorted input needs an external sort or a distributed groupBy.","id":"py-streaming-sessions","level":3,"minutes":15,"prompt":"Stream the file and emit one session per user per 30-minute gap, O(1) memory. Then answer the follow-up: what breaks if the file is not sorted, and where does the bottleneck move?","script":null,"scriptKind":"composed","solution":"from datetime import datetime\n\ndef sessions(lines):\n    cur = None  # [user, start, last, count, last_dt]\n    for line in lines:\n        user, t, _title = line.split(\",\", 2)\n        ts = datetime.strptime(t, \"%Y-%m-%d %H:%M:%S\")\n        if cur is None or user != cur[0] or (ts - cur[4]).total_seconds() > 1800:\n            if cur: yield cur[:4]\n            cur = [user, t, t, 1, ts]\n        else:\n            cur[2] = t; cur[3] += 1; cur[4] = ts\n    if cur: yield cur[:4]\n# O(1) memory: one open session at a time, because input is sorted.\n# Unsorted input breaks it — sort/shuffle by (user, time) first\n# (that is the Spark shuffle), then this same streaming pass.","tags":["streaming","generators","top-tier"],"title":"Sessions from a file bigger than memory","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Single pass, dict keyed by event_id","O(n) time / O(unique) memory stated","Push-down point named (data no longer fits one machine)"],"context":"events: list of dicts with event_id and ingested_at; duplicates possible, order not guaranteed.","followUp":null,"hint":"One dict pass: replace when the stored copy is older. O(n) time, O(unique ids) memory — that memory line is the scaling answer.","id":"py-dedupe-latest","level":1,"minutes":8,"prompt":"Return one event per event_id, the latest ingested. State the time and memory complexity, and when you would stop doing this in Python and push it into SQL/Spark instead.","script":null,"scriptKind":"composed","solution":"def dedupe(events):\n    best = {}\n    for e in events:\n        cur = best.get(e[\"event_id\"])\n        if cur is None or e[\"ingested_at\"] > cur[\"ingested_at\"]:\n            best[e[\"event_id\"]] = e\n    return list(best.values())","tags":["dedup","dict"],"title":"Dedupe in Python: keep latest per key","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["Never reads the whole file","Accumulator keyed by provider","Memory bound = distinct providers, and the escape hatch is partitioning"],"context":"claims.csv with provider_id, status, amount — larger than RAM.","followUp":null,"hint":"csv.DictReader is already a generator; accumulate into a dict. If the dict is the problem, you need partitioning/external aggregation — that is exactly what Spark's shuffle does for you.","id":"py-chunked-csv","level":2,"minutes":10,"prompt":"Total paid amount per provider, streaming. Then: the provider count itself explodes to tens of millions — what changes?","script":null,"scriptKind":"composed","solution":"import csv\nfrom collections import defaultdict\n\ndef total_paid(rows):\n    totals = defaultdict(float)\n    for row in rows:  # one row at a time; file never fully loads\n        if row[\"status\"] == \"paid\":\n            totals[row[\"provider_id\"]] += float(row[\"amount\"])\n    return dict(totals)\n\n# with open(\"claims.csv\", newline=\"\") as f:\n#     totals = total_paid(csv.DictReader(f))\n# Memory is O(providers), not O(rows). If providers explode to\n# tens of millions, the dict is the problem: partition/shard by\n# provider hash, or push the aggregation into SQL/Spark.","tags":["streaming","csv"],"title":"Aggregate a CSV too big for memory","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Min-heap of size K, not max","O(n log K) / O(K) stated","Tie handling mentioned"],"context":"A stream of (title_id, watch_minutes) pairs, unbounded length.","followUp":null,"hint":"Keep a size-K min-heap: push until full, then replace the smallest only when the new item beats it. O(n log K) time, O(K) memory.","id":"py-topk-heap","level":2,"minutes":10,"prompt":"Return the top 10 titles by watch_minutes using O(K) memory. Why a min-heap and not sorting?","script":null,"scriptKind":"composed","solution":"import heapq\n\ndef top_k(stream, k=10):\n    heap = []  # (minutes, title_id), smallest on top\n    for title_id, minutes in stream:\n        if len(heap) < k:\n            heapq.heappush(heap, (minutes, title_id))\n        elif minutes > heap[0][0]:\n            heapq.heapreplace(heap, (minutes, title_id))\n    return sorted(heap, reverse=True)","tags":["heap","top-k"],"title":"Top-K from a stream with a heap","topic":"DSA for data","track":"Python"},{"anchor":"Concept","checks":["Per-row isolation, batch survives","Reasons recorded, not just counts","Fail threshold discussed (rate or absolute), not infinite tolerance"],"context":"JSON-lines event file; some lines are truncated, some have amount as a string, some miss user_id.","followUp":null,"hint":"try/except per line around parse + validation; collect (line_no, reason). Report counts by reason; a threshold turns silent data loss into a loud failure.","id":"py-malformed-rows","level":2,"minutes":10,"prompt":"Parse the file so good rows flow through and bad rows land in a quarantine list with a reason. What do you report at the end of the run, and at what bad-row rate do you fail the pipeline instead?","script":null,"scriptKind":"composed","solution":"import json\n\ndef parse_lines(lines):\n    good, quarantine = [], []\n    for i, line in enumerate(lines, 1):\n        try:\n            row = json.loads(line)\n            if not row.get(\"user_id\"):\n                raise ValueError(\"missing user_id\")\n            row[\"amount\"] = float(row[\"amount\"])\n        except (json.JSONDecodeError, ValueError, KeyError, TypeError) as e:\n            quarantine.append((i, str(e)))\n        else:\n            good.append(row)\n    return good, quarantine","tags":["data-quality","validation"],"title":"Malformed rows: quarantine, don't crash","topic":"Data quality","track":"Python"},{"anchor":"Concept","checks":["Backoff + jitter, Retry-After honored","Checkpoint after write, never before","Replay safety via idempotent write / dedupe key"],"context":"REST API: GET /events?cursor=... returns {items, next_cursor}. Occasional 429/500s.","followUp":null,"hint":"Exponential backoff with jitter on 429/5xx, respect Retry-After. Persist the cursor only after the page is durably written; dedupe on event_id absorbs the replayed page.","id":"py-pagination-retry","level":2,"minutes":12,"prompt":"Ingest all pages. Handle rate limits and transient failures, and make a rerun after a crash safe — what state do you persist, and when?","script":null,"scriptKind":"composed","solution":"def ingest(fetch, write_page, load_cursor, save_cursor):\n    cursor = load_cursor()\n    total = 0\n    while True:\n        attempts = 0\n        while True:  # retry transient 429/5xx with backoff + jitter\n            try:\n                page = fetch(cursor)\n                break\n            except (ConnectionError, TimeoutError):\n                attempts += 1\n                if attempts >= 4:\n                    raise\n                # time.sleep(min(30, 0.5 * 2 ** attempts) + random.uniform(0, 0.5))\n        write_page(page[\"items\"])           # durable first\n        total += len(page[\"items\"])\n        cursor = page[\"next_cursor\"]\n        save_cursor(cursor)                 # then checkpoint\n        if cursor is None:\n            break\n    return total\n# Crash between write and checkpoint replays one page on rerun —\n# safe only if write_page is idempotent (upsert by id).","tags":["api","retry","idempotency"],"title":"Paginate an API with retries, idempotently","topic":"Ingestion","track":"Python"},{"anchor":"Concept","checks":["Sort first, single sweep","Extends end with max, handles nesting","Complexity stated; sort dominates"],"context":"Watch intervals per user: list of [start_min, end_min], unsorted, overlapping.","followUp":null,"hint":"Sort by start, sweep once keeping the current merged interval. O(n log n) from the sort; the sweep is O(n).","id":"py-merge-intervals","level":2,"minutes":10,"prompt":"Merge overlaps and return total watched minutes. This is sessionization's cousin — where does the same pattern show up in pipeline work?","script":null,"scriptKind":"composed","solution":"def merge(intervals):\n    merged = []\n    for start, end in sorted(intervals):\n        if merged and start <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.append([start, end])\n    return merged, sum(e - s for s, e in merged)","tags":["intervals","sorting"],"title":"Merge overlapping intervals","topic":"DSA for data","track":"Python"},{"anchor":"Concept","checks":["Knows groupby = consecutive runs only","O(1) state because sorted","Dict alternative and its memory cost named"],"context":"Events sorted by user_id, too many to hold. Need per-user event count and last event time.","followUp":null,"hint":"groupby only groups consecutive runs — correct here because input is sorted, a bug factory when it is not. Dict accumulator works unsorted but holds every key.","id":"py-groupby-sorted","level":2,"minutes":10,"prompt":"Aggregate in one streaming pass. Contrast with the unsorted case: what does itertools.groupby require, and what does a dict accumulator cost you?","script":null,"scriptKind":"composed","solution":"from itertools import groupby\n\ndef per_user(events):  # events sorted by user_id\n    for user, group in groupby(events, key=lambda e: e[\"user_id\"]):\n        count, last = 0, None\n        for e in group:\n            count += 1\n            last = e[\"event_time\"]\n        yield user, count, last","tags":["groupby","streaming"],"title":"Group-by without holding everything","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Decimal for money, with the reason","None + failure counting, not 0","Ambiguous date format flagged, not guessed"],"context":"rows with amount as \"150.00\", \"\", None, or 150; dates as \"2026-01-15\" or \"01/15/2026\"","followUp":null,"hint":"Return None plus count failures; never silently turn garbage into 0 — that corrupts sums invisibly. Decimal for money, not float (your DECIMAL vs FLOAT incident is the cautionary tale).","id":"py-schema-coerce","level":1,"minutes":8,"prompt":"Write a cleaning function for amount and date that never raises on a single row, and decide what unparseable values become — and how you would know it happened.","script":null,"scriptKind":"composed","solution":"from decimal import Decimal, InvalidOperation\nfrom datetime import date\n\ndef clean_amount(v):\n    if v is None or v == \"\":\n        return None\n    try:\n        return Decimal(str(v))\n    except InvalidOperation:\n        return None  # caller counts Nones per column\n\ndef clean_date(v):\n    if not v:\n        return None\n    s = str(v).strip()\n    parts = s.split(\"-\")\n    if len(parts) == 3 and len(parts[0]) == 4:\n        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])\n    else:\n        parts = s.split(\"/\")\n        if len(parts) != 3:\n            return None\n        m, d, y = int(parts[0]), int(parts[1]), int(parts[2])\n    try:\n        return date(y, m, d).isoformat()  # rejects 2026-02-30\n    except ValueError:\n        return None","tags":["types","decimal","data-quality"],"title":"Coerce messy types at the boundary","topic":"Data quality","track":"Python"},{"anchor":"Concept","checks":["Streams input, no full load","Malformed lines skipped/counted deliberately","Memory bound = distinct codes, escape hatch named"],"context":"log lines (strings); error code is the second whitespace-separated field, when present","followUp":null,"hint":"Counter.update over a generator; most_common(5) uses a heap internally. Unbounded distinct keys = unbounded memory; approximate counting (count-min sketch) or push aggregation to SQL/Spark.","id":"py-counter-errors","level":1,"minutes":7,"prompt":"Return the 5 most common error codes, streaming the input. Handle malformed lines. Then: the code space explodes to millions of distinct values — what changes?","script":null,"scriptKind":"composed","solution":"from collections import Counter\n\ndef top_errors(lines, k=5):\n    counts = Counter()\n    for line in lines:\n        parts = line.split()\n        if len(parts) >= 2:\n            counts[parts[1]] += 1\n    return counts.most_common(k)","tags":["counter","streaming"],"title":"Counter: top error codes from a stream","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["No KeyError dance in the loop","Decimal for money totals","Converted to plain dict at return"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"defaultdict(lambda: defaultdict(lambda: [0, Decimal(0)])) or setdefault chains. Returning defaultdict means a later read of a missing key silently creates it — convert at the boundary.","id":"py-nested-defaultdict","level":2,"minutes":9,"prompt":"From claim dicts, build provider -> status -> [count, total_amount]. Then convert it to plain dicts for JSON output — why does defaultdict leak bugs if you return it as-is?","script":null,"scriptKind":"composed","solution":"from collections import defaultdict\nfrom decimal import Decimal\n\ndef summarize(claims):\n    agg = defaultdict(lambda: defaultdict(lambda: [0, Decimal(\"0\")]))\n    for c in claims:\n        cell = agg[c[\"provider_id\"]][c[\"status\"]]\n        cell[0] += 1\n        cell[1] += Decimal(str(c[\"amount\"]))\n    return {p: dict(s) for p, s in agg.items()}","tags":["defaultdict","aggregation"],"title":"Nested aggregation with defaultdict","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["No list() until consumption","Early stop = early file stop","Per-row error isolation inside parse"],"context":"JSON-lines file, potentially huge; need paid claims over 1000 as dicts","followUp":null,"hint":"Each stage yields; the file is read only as the consumer pulls. Stopping early stops reading. Exceptions surface at consumption time, far from the pipeline definition — wrap per-row errors inside the parse stage.","id":"py-generator-pipeline","level":2,"minutes":10,"prompt":"Build parse -> filter -> transform as chained generators so nothing materializes until consumed. Prove laziness: what happens if the consumer stops after 10 rows? Where does an exception in line 1,000,000 surface?","script":null,"scriptKind":"composed","solution":"import json\n\ndef parse(lines):\n    for line in lines:\n        try:\n            yield json.loads(line)\n        except json.JSONDecodeError:\n            continue  # or quarantine with line number\n\ndef paid_big(rows):\n    for r in rows:\n        if r.get(\"status\") == \"paid\" and r.get(\"amount\", 0) > 1000:\n            yield r\n\n# with open(\"claims.jsonl\") as f:\n#     first10 = [r for _, r in zip(range(10), paid_big(parse(f)))]\n# Lazy: stopping after 10 rows reads only as many lines as needed;\n# a bad line at 1,000,000 surfaces only when the consumer reaches it.","tags":["generators","streaming","lazy"],"title":"Lazy generator pipeline","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Temp file in same directory/filesystem","os.replace atomicity","S3 variant: manifest/marker written last"],"context":null,"followUp":null,"hint":"Write to a temp name in the same filesystem, fsync, os.replace onto the final name — rename is atomic on POSIX. On S3: write to a staging prefix, then copy/manifest-last; consumers key off the manifest or _SUCCESS marker.","id":"py-atomic-write","level":2,"minutes":9,"prompt":"A pipeline writes a CSV that a downstream job picks up by filename. A crash mid-write must never leave a partial file under the final name. Write it safely; extend the idea to object storage (S3-style) where rename is not atomic.","script":null,"scriptKind":"composed","solution":"import os, tempfile\n\ndef write_atomic(path, write_fn):\n    directory = os.path.dirname(path) or \".\"\n    fd, tmp = tempfile.mkstemp(dir=directory, suffix=\".tmp\")\n    try:\n        with os.fdopen(fd, \"w\", newline=\"\") as f:\n            write_fn(f)\n            f.flush()\n            os.fsync(f.fileno())\n        os.replace(tmp, path)   # atomic rename\n    except BaseException:\n        os.unlink(tmp)\n        raise","tags":["atomicity","files","idempotency"],"title":"Atomic file write: temp + rename","topic":"Pipelines","track":"Python"},{"anchor":"Concept","checks":["Backoff grows, jitter added","Only transient errors retried","Idempotency precondition stated"],"context":null,"followUp":null,"hint":"Jitter decorrelates clients so they do not retry in lockstep (thundering herd). Retry safety requires idempotency: a timed-out POST may have succeeded server-side; retry duplicates it without an idempotency key.","id":"py-retry-decorator","level":2,"minutes":11,"prompt":"Write a retry decorator: max attempts, exponential backoff with jitter, retry only on transient errors (429/5xx/timeout), never on 4xx client errors. Why jitter, and why is retrying a non-idempotent POST dangerous?","script":null,"scriptKind":"composed","solution":"import random, time\nfrom functools import wraps\n\ndef retry(max_attempts=4, base=0.5, retryable=(TimeoutError, ConnectionError)):\n    def deco(fn):\n        @wraps(fn)\n        def wrapper(*args, **kwargs):\n            for attempt in range(max_attempts):\n                try:\n                    return fn(*args, **kwargs)\n                except retryable:\n                    if attempt == max_attempts - 1:\n                        raise\n                    delay = base * (2 ** attempt)\n                    time.sleep(delay + random.uniform(0, delay))\n        return wrapper\n    return deco","tags":["retry","backoff"],"title":"Retry with exponential backoff and jitter","topic":"Ingestion","track":"Python"},{"anchor":"Concept","checks":["I/O vs CPU bound distinguished first","GIL explained without slogans","Pickling/serialization cost of processes"],"context":null,"followUp":null,"hint":"I/O-bound fetching: threads (or async) — GIL released during I/O wait. CPU-bound parsing: processes bypass the GIL, at serialization cost. Single-machine parallelism has a ceiling; distributed engines exist past it.","id":"py-threads-vs-processes","level":2,"minutes":10,"prompt":"Two jobs: (a) fetch 500 API pages, (b) parse/transform 2 GB of JSON on one machine. Threads, processes, or neither for each? Explain the GIL's role and when the honest answer is 'use Spark/SQL instead'.","script":null,"scriptKind":"composed","solution":"API fetch (I/O-bound): ThreadPoolExecutor — threads wait on sockets in parallel; GIL not the bottleneck.\nJSON transform (CPU-bound): ProcessPoolExecutor — true parallelism, but data must pickle between processes.\nPast one machine / memory: Spark or warehouse SQL. Do not hand-roll a distributed system in multiprocessing.","tags":["concurrency","gil"],"title":"Threads vs processes: the GIL in data work","topic":"Performance","track":"Python"},{"anchor":"Concept","checks":["Purity/staleness precondition","maxsize as memory guard","Preload-dict alternative for small dimensions"],"context":"Enriching claims: provider_id -> region via a slow lookup; provider set is small, claim volume is large","followUp":null,"hint":"Lookup must be pure/stable within the run (same id → same region). Unbounded cache on unbounded keys = memory leak; maxsize caps it. Small known dimension: preload dict once — simpler and predictable.","id":"py-lru-cache-lookup","level":1,"minutes":7,"prompt":"Speed up enrichment with caching. What must be true about the lookup for caching to be correct, what does maxsize protect against, and when do you preload a dict instead?","script":null,"scriptKind":"composed","solution":"from functools import lru_cache\n\ndef cached_lookup(lookup, maxsize=10_000):\n    @lru_cache(maxsize=maxsize)\n    def region_for(provider_id):\n        return lookup(provider_id)  # slow, pure — cacheable\n    return region_for\n\n# Correct only if lookup is pure (same provider -> same region for the run). maxsize bounds memory if the key space explodes.\n# Small dimension alternative: preload a dict once instead.","tags":["caching","performance"],"title":"Cache reference lookups with lru_cache","topic":"Performance","track":"Python"},{"anchor":"Concept","checks":["One row per stream in the heap","Tie-breaker avoids comparing payloads","O(n log K) / O(K) stated"],"context":"K sorted event files (by event_time), each too big to load; produce one sorted stream","followUp":null,"hint":"Heap holds one current row per file, keyed (event_time, file_index) so ties never compare row dicts. Pop smallest, push that file's next row. heapq.merge does this if inputs are sorted iterables.","id":"py-kway-merge","level":3,"minutes":13,"prompt":"Merge with a heap in O(n log K) time and O(K) memory. This is external sort's merge phase and Spark's sort-merge join cousin — say why. Handle empty files and equal timestamps deterministically.","script":null,"scriptKind":"composed","solution":"import heapq\n\ndef merge_sorted(streams):\n    heap = []\n    for idx, it in enumerate(streams):\n        it = iter(it)\n        row = next(it, None)\n        if row is not None:\n            heapq.heappush(heap, (row[\"event_time\"], idx, row, it))\n    while heap:\n        _, idx, row, it = heapq.heappop(heap)\n        yield row\n        nxt = next(it, None)\n        if nxt is not None:\n            heapq.heappush(heap, (nxt[\"event_time\"], idx, nxt, it))","tags":["heap","merge","external-sort","top-tier"],"title":"K-way merge of sorted files","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["bisect_right minus one, explained","Before-history case handled","SCD2 join equivalence named"],"context":"Provider region history: sorted list of (effective_date, region). Claims need the region effective on encounter_date.","followUp":null,"hint":"bisect_right(dates, encounter_date) - 1 gives the last version effective on/before the claim. Index -1 = claim predates all history (inferred/unknown member). Same logic as BETWEEN effective_from AND effective_to.","id":"py-bisect-timestamps","level":2,"minutes":9,"prompt":"Resolve region as-of encounter_date for many claims without scanning history each time. Which bisect variant, what does index 0 mean, and how does this map to the SQL SCD2 date-range join?","script":null,"scriptKind":"composed","solution":"from bisect import bisect_right\n\ndef region_asof(history_dates, history_regions, day):\n    i = bisect_right(history_dates, day) - 1\n    return history_regions[i] if i >= 0 else None","tags":["bisect","scd","point-in-time"],"title":"bisect: point-in-time lookup","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["UTC storage, local reporting","Ambiguous/nonexistent local times named","Naive datetime failure mode"],"context":null,"followUp":null,"hint":"Store UTC instants; convert to local only for reporting/business dates. Naive datetimes carry no offset, so comparisons/subtraction silently assume same zone. Ambiguous local times need fold disambiguation — another reason to ingest with offsets.","id":"py-datetime-tz","level":2,"minutes":10,"prompt":"Parse '2026-11-01T01:30:00' in America/Chicago — that local time happens twice (fall back). How do zoneinfo-aware datetimes handle it, why are naive datetimes a pipeline bug farm, and what do you store?","script":null,"scriptKind":"composed","solution":"from datetime import datetime, timezone\nfrom zoneinfo import ZoneInfo\n\n# ingest with offset -> aware -> normalize to UTC for storage\ndt = datetime.fromisoformat(\"2026-11-01T01:30:00-05:00\")\nstored = dt.astimezone(timezone.utc)\n# reporting: convert back\nlocal = stored.astimezone(ZoneInfo(\"America/Chicago\"))\n# never: naive arithmetic across zones, or local wall time as a key","tags":["datetime","timezone"],"title":"Timezone-aware datetimes and DST","topic":"Dates","track":"Python"},{"anchor":"Your work","checks":["Decimal constructed from string","Explicit rounding mode","Ties to the DECIMAL(10,2) vs FLOAT root cause"],"context":null,"followUp":null,"hint":"Binary float cannot represent 0.1 exactly; errors accumulate and comparisons flip. Decimal from string, quantize to 0.01 with an explicit rounding mode agreed with finance — the mode is part of the metric definition.","id":"py-decimal-rounding","level":2,"minutes":9,"prompt":"Sum service amounts and round to cents the way finance expects. Why is float disqualified (your DECIMAL vs FLOAT incident), what does quantize do, and when does ROUND_HALF_EVEN vs ROUND_HALF_UP matter?","script":{"close":"So: Decimal from string, quantize to cents, rounding mode agreed and tested — the same lesson as DECIMAL end to end in the warehouse.","open":"I have a scar that answers the first part: a client delivery where two models disagreed on amounts by a cent here and there, and the root cause was one side carrying money as DECIMAL(10,2) and the other as FLOAT. Float is disqualified for money because binary floating point can't represent most cent values exactly — 0.1 has no exact binary form — so errors accumulate and comparisons flip at the margins.","talk":["In Python that means Decimal, constructed from a string — Decimal('0.1') is exact, Decimal(0.1) inherits the float's error before you've done anything. Sum the service amounts as Decimals, then quantize to cents: quantize(Decimal('0.01')) forces exactly two decimal places.","The rounding mode is part of the metric definition, not an implementation detail. ROUND_HALF_UP is what finance usually expects — a half cent rounds up. ROUND_HALF_EVEN, banker's rounding, rounds halves to the even cent and reduces systematic bias over huge volumes. They differ exactly on the .005 case, so I'd agree the mode with whoever owns the number, document it, and test that boundary case explicitly."]},"scriptKind":"bespoke","solution":"from decimal import Decimal, ROUND_HALF_UP\n\ndef total_amount(services):\n    total = sum((Decimal(str(s[\"amount\"])) for s in services), Decimal(\"0\"))\n    return total.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP)\n\n# Decimal(0.1) inherits float error; Decimal(\"0.1\") is exact.\n# Rounding mode: agree it, document it, test the .005 case.","tags":["decimal","money","your-work"],"title":"Decimal money: quantize and rounding modes","topic":"Data quality","track":"Python"},{"anchor":"Concept","checks":["Exact-output assertions","Bad-row accounting tested","Empty/missing shapes covered"],"context":null,"followUp":null,"hint":"Assert exact output rows and the bad-row count, not just no-exception. Edge cases encode the decisions (skip vs quarantine) so a refactor cannot silently change data behavior.","id":"py-testing-transforms","level":2,"minutes":10,"prompt":"Your flatten-services function ships to production. Write the pytest cases: happy path, empty services, missing amount, missing encounter, duplicate service rows. What do you assert beyond 'does not crash'?","script":null,"scriptKind":"composed","solution":"def test_flatten_happy():\n    rows, bad = flatten([{\"claim_id\": \"C1\", \"encounter\": {\"encounter_id\": \"E1\"}, \"services\": [{\"code\": \"99213\", \"amount\": 150}]}])\n    assert rows == [{\"claim_id\": \"C1\", \"encounter_id\": \"E1\", \"service_code\": \"99213\", \"amount\": 150}]\n    assert bad == 0\n\ndef test_missing_amount_quarantined():\n    rows, bad = flatten([{\"claim_id\": \"C1\", \"services\": [{\"code\": \"x\"}]}])\n    assert rows == [] and bad == 1\n\ndef test_no_services_no_rows():\n    assert flatten([{\"claim_id\": \"C1\"}]) == ([], 0)","tags":["testing","pytest"],"title":"Unit-test a transform: the cases that matter","topic":"Testing","track":"Python"},{"anchor":"Your work","checks":["In/out/quarantine counts per stage","Structured, queryable format","No payloads or PII in logs"],"context":null,"followUp":null,"hint":"Rows in, rows out, rows quarantined by reason, duration, partition/date processed, validation results. Structured (key=value or JSON) so logs are queryable. Never log payloads/PII.","id":"py-structured-logging","level":2,"minutes":9,"prompt":"Design the log lines for a delivery pipeline stage: what numbers make a 3 a.m. failure diagnosable from logs alone? Connect to your count-at-every-stage validation pattern.","script":{"close":"So the log line is a tiny validation gate: in, out, quarantined by reason, duration, date — structured, queryable, and no payloads.","open":"My rule from the delivery pipelines: log counts, not vibes. When a stage fails at 3 a.m., the log should tell you what went in, what came out, and what was quarantined, before you open a single query. That's the count-at-every-stage validation pattern, applied to logs.","talk":["Concretely, per stage: rows_in, rows_out, quarantined count broken down by reason, duration, the partition or logical date processed, and the validation verdict. Structured — key=value or JSON — so the logs are queryable rather than grep-and-pray. And never payloads or PII in logs; counts and ids of the run, not the data itself.","The accounting identity is what makes it diagnosable: rows_out plus quarantined should reconcile against rows_in under an explicit rule. When that identity breaks, you know the stage and the shape of the break — drop, duplication, fan-out — from the log line alone. That's the same reconciliation discipline that caught our DECIMAL(10,2) versus FLOAT amount mismatch before delivery."]},"scriptKind":"bespoke","solution":"import logging, time\nlog = logging.getLogger(__name__)\n\ndef run_stage(name, rows_in, fn):\n    start = time.monotonic()\n    rows_out, quarantined = fn()\n    log.info(\"stage=%s rows_in=%d rows_out=%d quarantined=%d duration_s=%.1f\", name, rows_in, rows_out, quarantined, time.monotonic() - start)\n    assert rows_out + quarantined <= rows_in  # or explicit rule","tags":["logging","observability","your-work"],"title":"Pipeline logging: counts, not vibes","topic":"Pipelines","track":"Python"},{"anchor":"Concept","checks":["Date parameterized for backfill","Secrets out of code/logs","Exit code contract with orchestrator"],"context":null,"followUp":null,"hint":"Logical date comes in as an argument (backfills rerun history). Config via environment/files, secrets from a secrets manager — never in code or logs. Non-zero exit on failure so the orchestrator sees it; idempotent for the same date.","id":"py-cli-config","level":2,"minutes":9,"prompt":"A transform script will run from Airflow for a given date. Design its interface: date parameter, config, credentials, exit codes. Why must 'today' never be hardcoded inside?","script":null,"scriptKind":"composed","solution":"import argparse, os, sys\n\ndef main():\n    p = argparse.ArgumentParser()\n    p.add_argument(\"--date\", required=True)       # logical date\n    p.add_argument(\"--env\", default=os.environ.get(\"ENV\", \"dev\"))\n    args = p.parse_args()\n    # credentials from environment/secret store, not code\n    # process exactly args.date; rerun = same result\n    return 0\n\nif __name__ == \"__main__\":\n    sys.exit(main())","tags":["cli","config","airflow"],"title":"Pipeline script interface: args, config, secrets","topic":"Pipelines","track":"Python"},{"anchor":"Concept","checks":["Validation concentrated at parse boundary","Frozen = hashable, immutable record","Schema-evolution cost acknowledged"],"context":null,"followUp":null,"hint":"Parse once at the boundary into a typed record; typos become AttributeErrors at dev time, not NULLs in prod. Cost: conversion overhead and rigidity when schema evolves — keep raw payload alongside if fidelity matters.","id":"py-dataclass-records","level":2,"minutes":9,"prompt":"Raw dicts flow through three transform functions and keys get typo'd silently. Introduce a frozen dataclass for the claim record: parsing/validation in one place, then typed access downstream. What do you lose vs dicts?","script":null,"scriptKind":"composed","solution":"from dataclasses import dataclass\nfrom decimal import Decimal\n\n@dataclass(frozen=True)\nclass Claim:\n    claim_id: str\n    provider_id: str\n    status: str\n    amount: Decimal\n\n    @classmethod\n    def from_raw(cls, r):\n        return cls(\n            claim_id=r[\"claim_id\"],\n            provider_id=r[\"encounter\"][\"provider\"][\"id\"],\n            status=r[\"status\"],\n            amount=Decimal(str(r[\"amount\"])),\n        )","tags":["dataclasses","typing"],"title":"Typed records: dataclasses at the boundary","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["Both difference directions","Duplicates via Counter, not set","Memory bound and SQL escape hatch"],"context":"source_ids and warehouse_ids: iterables of claim ids, possibly with duplicates","followUp":null,"hint":"Sets: difference both ways; Counter for duplicates. O(n) average, memory O(unique ids) — past memory, SQL set operations or sorted merge win.","id":"py-set-operations","level":1,"minutes":7,"prompt":"Find missing-in-warehouse, extra-in-warehouse, and duplicated-in-source ids. State complexity and the memory caveat; when does this move to SQL EXCEPT instead?","script":null,"scriptKind":"composed","solution":"from collections import Counter\n\ndef reconcile(source_ids, warehouse_ids):\n    source, warehouse = list(source_ids), set(warehouse_ids)\n    counts = Counter(source)\n    return {\n        \"missing_in_warehouse\": set(source) - warehouse,\n        \"extra_in_warehouse\": warehouse - set(source),\n        \"duplicated_in_source\": {i for i, c in counts.items() if c > 1},\n    }","tags":["sets","reconciliation"],"title":"Set operations for reconciliation in Python","topic":"Data Python","track":"Python"},{"anchor":"Concept","checks":["Duplicate does not extend the window (stated and implemented)","Re-accepted id is not evicted by its stale queue entry (ts match check)","State bound stated: one TTL window of ids","Out-of-order/watermark caveat named unprompted"],"context":"class WindowDeduper(ttl_seconds); seen(event_id, ts) -> True if duplicate within TTL of last accepted copy","followUp":"Out-of-order timestamps, and sizing the TTL against the lateness distribution.","hint":"Dict event_id -> accepted ts, plus a FIFO queue of (ts, event_id) for eviction. On each call, pop queue front while expired — but only delete from the dict if the queued ts still matches (the id may have been re-accepted). Amortized O(1).","id":"py-tt-window-deduper","level":3,"minutes":30,"prompt":"Timed, 30 min. Exactly-once dedupe forever needs unbounded state; production dedupes within a window. Implement seen(event_id, ts): first copy accepted (False), a repeat within ttl_seconds of the accepted copy is a duplicate (True) and does not extend the window, a repeat after the TTL is accepted again. Evict expired ids so state stays bounded. Follow-up: out-of-order timestamps, and sizing the TTL against the lateness distribution.","script":null,"scriptKind":"composed","solution":"from collections import deque\n\nclass WindowDeduper:\n    def __init__(self, ttl_seconds):\n        self.ttl = ttl_seconds\n        self.accepted = {}       # event_id -> accepted ts\n        self.queue = deque()     # (ts, event_id) in arrival order\n\n    def seen(self, event_id, ts):\n        # evict expired entries from the front\n        while self.queue and ts - self.queue[0][0] > self.ttl:\n            old_ts, old_id = self.queue.popleft()\n            if self.accepted.get(old_id) == old_ts:\n                del self.accepted[old_id]\n        if event_id in self.accepted:\n            return True  # duplicate; window not extended\n        self.accepted[event_id] = ts\n        self.queue.append((ts, event_id))\n        return False\n\n# State is O(events within one TTL window), not O(all events).\n# Assumes roughly non-decreasing ts; heavy out-of-order arrival\n# needs a watermark: only evict behind watermark - ttl.","tags":["top-tier-set","netflix-airbnb-bar","streaming","dedupe","exactly-once"],"title":"Streaming dedupe with a TTL window — bounded state","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Gap boundary: exactly gap_minutes apart stays in session","Duplicate timestamps count as events, do not break merging","Output sorted by (user_id, start)","Watermark finality rule stated for the streaming follow-up"],"context":"merge_sessions(events, gap_minutes=30): events are (user_id, ts_minutes) in any order","followUp":"Streaming version with a watermark — when can a session be emitted as final, and what do you do with an event that arrives after that?","hint":"Group points per user, sort, sweep merging when next_ts - current_end <= gap. That is interval merging; the count rides along. The streaming answer is the interesting part: emit only when watermark passes session_end + gap.","id":"py-tt-merge-late-sessions","level":3,"minutes":30,"prompt":"Timed, 30 min. Events arrive out of order (late data), so the sorted-stream sessionizer breaks. Merge each user's event points into sessions where consecutive events are at most gap_minutes apart; return [user_id, start, end, event_count] sorted by (user_id, start). Follow-up: streaming version with a watermark — when can a session be emitted as final, and what do you do with an event that arrives after that?","script":null,"scriptKind":"composed","solution":"from collections import defaultdict\n\ndef merge_sessions(events, gap_minutes=30):\n    by_user = defaultdict(list)\n    for user_id, ts in events:\n        by_user[user_id].append(ts)\n    out = []\n    for user_id in sorted(by_user):\n        points = sorted(by_user[user_id])\n        start = end = points[0]\n        count = 1\n        for ts in points[1:]:\n            if ts - end <= gap_minutes:\n                end = ts\n                count += 1\n            else:\n                out.append([user_id, start, end, count])\n                start = end = ts\n                count = 1\n        out.append([user_id, start, end, count])\n    return out\n\n# Streaming: a session is final only when the watermark passes\n# end + gap. Later events either reopen it (retraction/upsert\n# downstream) or go to a late-data side output — pick per the\n# correctness contract, and say which you picked.","tags":["top-tier-set","netflix-airbnb-bar","sessionization","late-data","intervals"],"title":"Sessionize late, out-of-order events by merging intervals","topic":"Streaming","track":"Python"},{"anchor":"Concept","checks":["Decrement-all step does not add the triggering item","Guarantee stated as > n/(k+1), with k counters","Counts are underestimates — direction of error named","Second-pass verification described"],"context":"misra_gries(stream, k): return the counter dict after one pass with at most k counters","followUp":"Second pass to verify candidates exactly, and where this shows up in real systems (top talkers, hot keys, sketch-based monitoring).","hint":"On item x: increment if tracked; add with count 1 if a counter is free; else decrement every counter and drop zeros (x itself is not added). Anything above n/(k+1) provably survives; counts underestimate by at most n/(k+1).","id":"py-tt-heavy-hitters","level":3,"minutes":30,"prompt":"Timed, 30 min. Find every item occurring more than n/(k+1) times in a stream too large to count exactly, holding only k counters. Implement Misra–Gries and state the guarantee precisely. Follow-up: second pass to verify candidates exactly, and where this shows up in real systems (top talkers, hot keys, sketch-based monitoring).","script":null,"scriptKind":"composed","solution":"def misra_gries(stream, k):\n    counters = {}\n    for x in stream:\n        if x in counters:\n            counters[x] += 1\n        elif len(counters) < k:\n            counters[x] = 1\n        else:\n            # decrement all; drop zeros; x is not counted\n            for key in list(counters):\n                counters[key] -= 1\n                if counters[key] == 0:\n                    del counters[key]\n    return counters\n\n# Guarantee: every item with true frequency > n/(k+1) is in\n# the final counters. Counts are underestimates, off by at\n# most n/(k+1). A second pass over stored data verifies the\n# candidates exactly — sketches nominate, exact counts decide.","tags":["top-tier-set","netflix-airbnb-bar","streaming","sketches","heavy-hitters"],"title":"Heavy hitters in one pass — Misra–Gries bounded counters","topic":"Performance","track":"Python"},{"anchor":"Concept","checks":["Removed field and added-nullable both breaking","int -> float safe; float -> int breaking (narrowing)","Added fields safe in this direction; can flip for forward compat","Breaking list sorted/deterministic"],"context":"schema_compat(old, new): dicts field -> type ('int', 'float', 'string', 'bool', optional '?' suffix = nullable)","followUp":"Backward vs forward compatibility (Avro registry modes), and where this check runs in CI/CD for data contracts.","hint":"Iterate old fields: missing in new = breaking; type compare after stripping '?': widening map {'int': {'float'}}; nullable added = breaking even if base type widens. New-only fields are safe for readers of the old schema.","id":"py-tt-schema-compat","level":3,"minutes":30,"prompt":"Timed, 30 min. A producer wants to ship a schema change; decide if existing readers break. Rules: removing a field breaks; adding a field is safe; int -> float widens safely, every other type change breaks; making a field nullable (adding '?') breaks readers that assumed non-null, removing '?' is safe. Return {'compatible': bool, 'breaking': [sorted field names]}. Follow-up: backward vs forward compatibility (Avro registry modes), and where this check runs in CI/CD for data contracts.","script":null,"scriptKind":"composed","solution":"WIDENING = {'int': {'float'}}\n\ndef schema_compat(old, new):\n    breaking = []\n    for field, old_type in old.items():\n        if field not in new:\n            breaking.append(field)\n            continue\n        new_type = new[field]\n        old_base, old_nullable = old_type.rstrip('?'), old_type.endswith('?')\n        new_base, new_nullable = new_type.rstrip('?'), new_type.endswith('?')\n        if new_nullable and not old_nullable:\n            breaking.append(field)  # readers assumed non-null\n        elif old_base != new_base and new_base not in WIDENING.get(old_base, set()):\n            breaking.append(field)\n    breaking.sort()\n    return {'compatible': not breaking, 'breaking': breaking}\n\n# This is backward compatibility (new data, old readers).\n# Forward compatibility flips the direction: old data, new\n# readers — then adding a required field is what breaks.","tags":["top-tier-set","netflix-airbnb-bar","schema-evolution","data-contracts"],"title":"Schema compatibility checker — what breaks downstream?","topic":"Pipelines","track":"Python"},{"anchor":"Concept","checks":["Single pass over iterators; neither side materialized","Tail handling after one side exhausts","Three disagreement classes kept separate (different bug classes)","Sortedness assumption named; unsorted fallback discussed"],"context":"reconcile(left, right): iterables of (id, amount), sorted by id, ids unique per side","followUp":"Unsorted inputs (hash join vs sort-merge tradeoff), duplicate ids, and money comparison (Decimal, tolerance policy).","hint":"Two pointers advancing the smaller id — the merge step of merge sort. Equal ids compare amounts; smaller id is missing from the other side. Works on iterators with next() and a sentinel; never materialize either side.","id":"py-tt-reconcile-sorted","level":3,"minutes":30,"prompt":"Timed, 30 min. Two systems should agree row for row; both extracts are sorted by id and too big to load. Classify every disagreement in one pass: ids only in left, only in right, and amount mismatches. Return {'only_left': [...], 'only_right': [...], 'mismatched': [[id, left_amount, right_amount], ...]}. Follow-up: unsorted inputs (hash join vs sort-merge tradeoff), duplicate ids, and money comparison (Decimal, tolerance policy).","script":null,"scriptKind":"composed","solution":"def reconcile(left, right):\n    only_left, only_right, mismatched = [], [], []\n    left_it, right_it = iter(left), iter(right)\n    l = next(left_it, None)\n    r = next(right_it, None)\n    while l is not None and r is not None:\n        if l[0] == r[0]:\n            if l[1] != r[1]:\n                mismatched.append([l[0], l[1], r[1]])\n            l = next(left_it, None)\n            r = next(right_it, None)\n        elif l[0] < r[0]:\n            only_left.append(l[0])\n            l = next(left_it, None)\n        else:\n            only_right.append(r[0])\n            r = next(right_it, None)\n    while l is not None:\n        only_left.append(l[0])\n        l = next(left_it, None)\n    while r is not None:\n        only_right.append(r[0])\n        r = next(right_it, None)\n    return {'only_left': only_left, 'only_right': only_right, 'mismatched': mismatched}\n\n# O(n+m) time, O(1) memory beyond the report. This is the\n# same shape as the amount-mismatch investigation: join on id,\n# classify, then ask whether source or transform is at fault.","tags":["top-tier-set","netflix-airbnb-bar","reconciliation","merge-join","streaming"],"title":"Reconcile two sorted streams — merge join, O(1) extra memory","topic":"Data quality","track":"Python"},{"anchor":"Concept","checks":["Lazy refill capped at capacity; no background thread","Rejected request consumes nothing","Starts full (burst) and that choice is stated","Monotonic clock in production, injected clock in tests"],"context":"class TokenBucket(capacity, refill_per_sec); allow(now, tokens=1) -> bool","followUp":"Distributed rate limiting (why per-instance buckets over-admit), and fixed-window vs sliding-window vs token bucket tradeoffs.","hint":"Lazy refill: on each call, tokens = min(capacity, tokens + (now - last) * refill_per_sec), then decide. No background thread. Rejecting must not consume partial tokens.","id":"py-tt-token-bucket","level":3,"minutes":25,"prompt":"Timed, 25 min. Your ingestion client must respect an API rate limit without sleeping in tests: implement a token bucket where time is injected. Bucket starts full; tokens refill continuously, capped at capacity; allow() consumes if enough tokens, else rejects without consuming. Follow-up: distributed rate limiting (why per-instance buckets over-admit), and fixed-window vs sliding-window vs token bucket tradeoffs.","script":null,"scriptKind":"composed","solution":"class TokenBucket:\n    def __init__(self, capacity, refill_per_sec):\n        self.capacity = capacity\n        self.refill_per_sec = refill_per_sec\n        self.tokens = float(capacity)  # start full: burst allowed\n        self.last = None\n\n    def allow(self, now, tokens=1):\n        if self.last is not None:\n            elapsed = now - self.last\n            self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)\n        self.last = now\n        if self.tokens >= tokens:\n            self.tokens -= tokens\n            return True\n        return False  # reject without consuming\n\n# Injected clock = deterministic tests, no sleep. In\n# production now comes from time.monotonic(), never wall time\n# (clock adjustments would mint or burn tokens).","tags":["top-tier-set","netflix-airbnb-bar","rate-limiting","ingestion"],"title":"Token bucket rate limiter — deterministic, injected clock","topic":"Ingestion","track":"Python"}],"generator":{"followUps":["What if the input doesn't fit in memory? — stream it with a generator, hold only current-group state, and name the sortedness assumption that makes one pass possible.","What if a record is malformed? — quarantine-and-count with the bad-row rate visible to a validation gate; never silently drop, never crash the batch.","How would you test this? — exact-output assertions on the happy path plus each edge shape, including the bad-row count."],"topicTalk":{"Python:Data Python":"With nested data I use .get() with defaults at every level so there's no KeyError path, and I decide explicitly per field: skip, default, or quarantine-and-count. Interviewers are listening for that decision more than the syntax.","Python:Data quality":"Data-quality Python is about refusing silent corruption: Decimal for money, None plus a failure count instead of a fake zero, ambiguous formats flagged rather than guessed. Every coercion is a decision I'd say out loud.","Python:Ingestion":"Ingestion code is judged on failure behavior: rate limits respected, retries idempotent, time injected for tests, and a bad record quarantined with a count rather than crashing or vanishing.","Python:Performance":"Performance here is algorithmic first — the right data structure, one pass instead of nested scans — and only then micro-optimization. I'd state the complexity before and after.","Python:Pipelines":"Pipeline Python has to be rerunnable: logical date as a parameter, never 'today' hardcoded, idempotent writes, structured count logging, and a non-zero exit on failure so the orchestrator actually sees it.","Python:Streaming":"Streaming in Python means generators and one pass: hold only the current group's state, emit as you go, O(1) or O(group) memory. And I'd name the assumption that makes it possible — usually sorted input — and what breaks without it."},"trackOpen":["Before I code, let me pin down the input shape and the failure policy — what a bad record does is a design decision, not an accident.","I'll start with the contract: what comes in, what goes out, and what happens to records that don't fit. Then the code is straightforward.","The happy path here is easy; the interview is in the edge cases, so let me name those first."]},"track":"Python"}
+{
+ "exercises": [
+  {
+   "anchor": "Your work",
+   "checks": [
+    "No KeyError path: .get() everywhere",
+    "Bad rows counted/quarantined, not silently dropped or fatal",
+    "Missing encounter yields None ids, stated as a choice"
+   ],
+   "context": "records: list of dicts shaped like the RAW_CLAIMS payload — claim_id, encounter{encounter_id, ...}, services[{code, amount}]",
+   "followUp": null,
+   "hint": ".get() with defaults at every level. Decide explicitly: skip, default, or quarantine-and-count. Interviewers listen for the decision, not just the code.",
+   "id": "py-flatten-services",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Write Python that returns a flat list of service rows: claim_id, encounter_id, service_code, amount. Handle: no services array, a service with missing amount, a record with missing encounter. One bad record must not kill the batch — say what you do with it instead.",
+   "script": {
+    "close": "So: flatten with .get() everywhere, None where an id is missing, quarantine-and-count where the amount is missing — and the caller decides what bad-row rate stops the delivery.",
+    "open": "This shape is familiar — it's the claims payload: a claim, an encounter nested inside it, and a services array where each service has a code and an amount. The job is one flat row per service. The interesting part isn't the happy path, it's deciding what happens to the records that don't fit the shape, because in production they always exist.",
+    "talk": [
+     "I'd use .get() with defaults at every level so there's no KeyError path: no services array means no rows for that claim, missing encounter means the encounter_id comes out as None — and I'd say out loud that that's a choice, because the alternative is dropping the claim's services entirely, which loses money rows over a missing id.",
+     "A service with a missing amount is different: amount is the measure, so a row without it is worse than no row — it would silently understate totals. That one I quarantine: skip it, but count it, and return the count alongside the rows. One bad record must not kill the batch, but it also must not vanish silently. The count is what lets a validation gate or an alert notice when 'a few bad records' becomes 'the source changed shape'.",
+     "That's the same philosophy as the pipeline work: counts at every stage, quarantine with accounting, fail loudly at the gate rather than quietly in the totals."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "def flatten(records):\n    rows, bad = [], 0\n    for r in records:\n        encounter = r.get(\"encounter\") or {}\n        for svc in r.get(\"services\") or []:\n            if svc.get(\"amount\") is None:\n                bad += 1\n                continue\n            rows.append({\n                \"claim_id\": r.get(\"claim_id\"),\n                \"encounter_id\": encounter.get(\"encounter_id\"),\n                \"service_code\": svc.get(\"code\"),\n                \"amount\": svc[\"amount\"],\n            })\n    return rows, bad",
+   "tags": [
+    "json",
+    "flatten",
+    "your-work"
+   ],
+   "title": "Flatten nested services, survive bad records",
+   "topic": "Data Python",
+   "track": "Python",
+   "highLevel": [
+    "“Claims payload shape: claim, encounter nested inside, services array with code and amount; job is one flat row per service. Happy path is easy — the decisions are the malformed records. Use .get() at every level so nothing raises; missing encounter id comes out None rather than dropping money rows. But a missing amount quarantines the row — skip it and count it, return the count with the rows. One bad record must not kill the batch, and must not vanish silently either.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — the shape and the real question",
+     "paragraphs": [
+      "“This shape is familiar — it's the claims payload: a claim, an encounter nested inside it, and a services array where each service has a code and an amount. The job is one flat row per service. The interesting part isn't the happy path; anyone can write the happy path. It's deciding what happens to the records that don't fit the shape, because in production they always exist, and each kind of badness deserves a different answer.”"
+     ]
+    },
+    {
+     "heading": "Missing ids: default, don't crash, don't drop",
+     "paragraphs": [
+      "“I'd use .get() with defaults at every level so there's no KeyError path anywhere in the function. No services array means no rows for that claim — that's legitimate, a claim with no services produces no service rows. Missing encounter means the encounter_id comes out as None, and I'd say out loud that that's a choice, because the alternative — dropping the claim's services entirely — loses money rows over a missing identifier. The amounts are real even if the encounter link is broken; downstream can flag the orphan rows, but only if they exist.”",
+      "“That distinction generalizes: identifiers and measures fail differently. A missing identifier is a data-quality problem to surface; it doesn't invalidate the measure. Crashing the whole batch over one malformed record is the worst option — it converts one bad record into zero output — and silently dropping is the second worst, because nobody ever learns it happened.”"
+     ]
+    },
+    {
+     "heading": "Missing amounts: quarantine and count",
+     "paragraphs": [
+      "“A service with a missing amount is different in kind: amount is the measure, so a row without it is worse than no row — included with a default zero or a NULL that sums skip, it silently understates totals. That one I quarantine: skip the row, but count it, and return the count alongside the rows. One bad record must not kill the batch, but it also must not vanish silently.”",
+      "“The count is what makes this a system instead of a function. A quarantine count of three in a million rows is noise; a count that jumps to forty thousand is the source changing shape — a renamed field, a new payload version — and the count is how a validation gate or an alert notices before the totals are wrong in a report someone trusts. The caller decides what quarantine rate stops the delivery; my job is to make the number exist and be accurate.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“That's the same philosophy as the pipeline work: counts at every stage, quarantine with accounting, fail loudly at the gate rather than quietly in the totals. Flatten with .get() everywhere, None where an id is missing, quarantine-and-count where the amount is missing — and the bad-record policy stated as a decision, not discovered as a bug.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Flatten services, quarantine bad amounts, count everything",
+     "lang": "Python · nested JSON",
+     "code": "def flatten_claims(claims):\n    rows, quarantined = [], 0\n    for claim in claims:\n        encounter = claim.get(\"encounter\") or {}\n        for service in claim.get(\"services\") or []:\n            amount = service.get(\"amount\")\n            if amount is None:\n                # Measure missing: quarantine + count.\n                # A row without its amount understates totals.\n                quarantined += 1\n                continue\n            rows.append({\n                \"claim_id\": claim.get(\"claim_id\"),\n                \"encounter_id\": encounter.get(\"encounter_id\"),\n                \"service_code\": service.get(\"code\"),\n                \"amount\": amount,\n            })\n    return rows, quarantined\n# Caller decides: what quarantine rate stops the delivery?",
+     "explain": [
+      ".get() with defaults at every level: no KeyError path. Missing encounter means encounter_id is None — say that's a choice, because dropping the claim's services entirely loses money rows over a missing id.",
+      "Missing amount is treated differently from missing id: the amount is the measure, so that row is quarantined and counted, never silently dropped and never silently included.",
+      "The count is the point: one bad record must not kill the batch, but a rising quarantine count is how you notice the source changed shape."
+     ]
+    },
+    {
+     "title": "The services array: flatten once, at service grain",
+     "lang": "Snowflake SQL · LATERAL FLATTEN",
+     "code": "-- models/staging/stg_claim_services.sql\n-- One row per service line — a deliberate grain change,\n-- done once in staging instead of in every consumer query.\nselect\n    payload:claim_id::string              as claim_id,\n    service.value:code::string            as service_code,\n    service.value:amount::number(10, 2)   as amount\nfrom {{ source('raw', 'claims') }},\n     lateral flatten(input => payload:services) as service",
+     "explain": [
+      "LATERAL FLATTEN explodes the services array into rows; service.value is one array element, then the same path-and-cast pattern extracts its fields.",
+      "Say the grain out loud: stg_claims is one row per claim, this is one row per service line. Naming the grain of each model is a senior signal.",
+      "Money is cast to NUMBER(10,2) here, at the boundary — connect it to the amount-mismatch story: types are decided once, in staging."
+     ]
+    }
+   ]
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Generator, constant state, no list of all rows",
+    "Final session yielded after the loop",
+    "Unsorted: external sort / PySpark groupBy, shuffle cost named"
+   ],
+   "context": "Log file of user_id,event_time,title sorted by (user_id, event_time). Too big to load.",
+   "followUp": null,
+   "hint": "Keep only current user, session start, last event time, count. Yield on user change or gap > 30; yield the last session at EOF. Unsorted input needs an external sort or a distributed groupBy.",
+   "id": "py-streaming-sessions",
+   "level": 3,
+   "minutes": 15,
+   "prompt": "Stream the file and emit one session per user per 30-minute gap, O(1) memory. Then answer the follow-up: what breaks if the file is not sorted, and where does the bottleneck move?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from datetime import datetime\n\ndef sessions(lines):\n    cur = None  # [user, start, last, count, last_dt]\n    for line in lines:\n        user, t, _title = line.split(\",\", 2)\n        ts = datetime.strptime(t, \"%Y-%m-%d %H:%M:%S\")\n        if cur is None or user != cur[0] or (ts - cur[4]).total_seconds() > 1800:\n            if cur: yield cur[:4]\n            cur = [user, t, t, 1, ts]\n        else:\n            cur[2] = t; cur[3] += 1; cur[4] = ts\n    if cur: yield cur[:4]\n# O(1) memory: one open session at a time, because input is sorted.\n# Unsorted input breaks it — sort/shuffle by (user, time) first\n# (that is the Spark shuffle), then this same streaming pass.",
+   "tags": [
+    "streaming",
+    "generators",
+    "top-tier"
+   ],
+   "title": "Sessions from a file bigger than memory",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Single pass, dict keyed by event_id",
+    "O(n) time / O(unique) memory stated",
+    "Push-down point named (data no longer fits one machine)"
+   ],
+   "context": "events: list of dicts with event_id and ingested_at; duplicates possible, order not guaranteed.",
+   "followUp": null,
+   "hint": "One dict pass: replace when the stored copy is older. O(n) time, O(unique ids) memory — that memory line is the scaling answer.",
+   "id": "py-dedupe-latest",
+   "level": 1,
+   "minutes": 8,
+   "prompt": "Return one event per event_id, the latest ingested. State the time and memory complexity, and when you would stop doing this in Python and push it into SQL/Spark instead.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def dedupe(events):\n    best = {}\n    for e in events:\n        cur = best.get(e[\"event_id\"])\n        if cur is None or e[\"ingested_at\"] > cur[\"ingested_at\"]:\n            best[e[\"event_id\"]] = e\n    return list(best.values())",
+   "tags": [
+    "dedup",
+    "dict"
+   ],
+   "title": "Dedupe in Python: keep latest per key",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Never reads the whole file",
+    "Accumulator keyed by provider",
+    "Memory bound = distinct providers, and the escape hatch is partitioning"
+   ],
+   "context": "claims.csv with provider_id, status, amount — larger than RAM.",
+   "followUp": null,
+   "hint": "csv.DictReader is already a generator; accumulate into a dict. If the dict is the problem, you need partitioning/external aggregation — that is exactly what Spark's shuffle does for you.",
+   "id": "py-chunked-csv",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Total paid amount per provider, streaming. Then: the provider count itself explodes to tens of millions — what changes?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import csv\nfrom collections import defaultdict\n\ndef total_paid(rows):\n    totals = defaultdict(float)\n    for row in rows:  # one row at a time; file never fully loads\n        if row[\"status\"] == \"paid\":\n            totals[row[\"provider_id\"]] += float(row[\"amount\"])\n    return dict(totals)\n\n# with open(\"claims.csv\", newline=\"\") as f:\n#     totals = total_paid(csv.DictReader(f))\n# Memory is O(providers), not O(rows). If providers explode to\n# tens of millions, the dict is the problem: partition/shard by\n# provider hash, or push the aggregation into SQL/Spark.",
+   "tags": [
+    "streaming",
+    "csv"
+   ],
+   "title": "Aggregate a CSV too big for memory",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Min-heap of size K, not max",
+    "O(n log K) / O(K) stated",
+    "Tie handling mentioned"
+   ],
+   "context": "A stream of (title_id, watch_minutes) pairs, unbounded length.",
+   "followUp": null,
+   "hint": "Keep a size-K min-heap: push until full, then replace the smallest only when the new item beats it. O(n log K) time, O(K) memory.",
+   "id": "py-topk-heap",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Return the top 10 titles by watch_minutes using O(K) memory. Why a min-heap and not sorting?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\n\ndef top_k(stream, k=10):\n    heap = []  # (minutes, title_id), smallest on top\n    for title_id, minutes in stream:\n        if len(heap) < k:\n            heapq.heappush(heap, (minutes, title_id))\n        elif minutes > heap[0][0]:\n            heapq.heapreplace(heap, (minutes, title_id))\n    return sorted(heap, reverse=True)",
+   "tags": [
+    "heap",
+    "top-k"
+   ],
+   "title": "Top-K from a stream with a heap",
+   "topic": "DSA for data",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Per-row isolation, batch survives",
+    "Reasons recorded, not just counts",
+    "Fail threshold discussed (rate or absolute), not infinite tolerance"
+   ],
+   "context": "JSON-lines event file; some lines are truncated, some have amount as a string, some miss user_id.",
+   "followUp": null,
+   "hint": "try/except per line around parse + validation; collect (line_no, reason). Report counts by reason; a threshold turns silent data loss into a loud failure.",
+   "id": "py-malformed-rows",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Parse the file so good rows flow through and bad rows land in a quarantine list with a reason. What do you report at the end of the run, and at what bad-row rate do you fail the pipeline instead?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import json\n\ndef parse_lines(lines):\n    good, quarantine = [], []\n    for i, line in enumerate(lines, 1):\n        try:\n            row = json.loads(line)\n            if not row.get(\"user_id\"):\n                raise ValueError(\"missing user_id\")\n            row[\"amount\"] = float(row[\"amount\"])\n        except (json.JSONDecodeError, ValueError, KeyError, TypeError) as e:\n            quarantine.append((i, str(e)))\n        else:\n            good.append(row)\n    return good, quarantine",
+   "tags": [
+    "data-quality",
+    "validation"
+   ],
+   "title": "Malformed rows: quarantine, don't crash",
+   "topic": "Data quality",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Backoff + jitter, Retry-After honored",
+    "Checkpoint after write, never before",
+    "Replay safety via idempotent write / dedupe key"
+   ],
+   "context": "REST API: GET /events?cursor=... returns {items, next_cursor}. Occasional 429/500s.",
+   "followUp": null,
+   "hint": "Exponential backoff with jitter on 429/5xx, respect Retry-After. Persist the cursor only after the page is durably written; dedupe on event_id absorbs the replayed page.",
+   "id": "py-pagination-retry",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Ingest all pages. Handle rate limits and transient failures, and make a rerun after a crash safe — what state do you persist, and when?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def ingest(fetch, write_page, load_cursor, save_cursor):\n    cursor = load_cursor()\n    total = 0\n    while True:\n        attempts = 0\n        while True:  # retry transient 429/5xx with backoff + jitter\n            try:\n                page = fetch(cursor)\n                break\n            except (ConnectionError, TimeoutError):\n                attempts += 1\n                if attempts >= 4:\n                    raise\n                # time.sleep(min(30, 0.5 * 2 ** attempts) + random.uniform(0, 0.5))\n        write_page(page[\"items\"])           # durable first\n        total += len(page[\"items\"])\n        cursor = page[\"next_cursor\"]\n        save_cursor(cursor)                 # then checkpoint\n        if cursor is None:\n            break\n    return total\n# Crash between write and checkpoint replays one page on rerun —\n# safe only if write_page is idempotent (upsert by id).",
+   "tags": [
+    "api",
+    "retry",
+    "idempotency"
+   ],
+   "title": "Paginate an API with retries, idempotently",
+   "topic": "Ingestion",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Sort first, single sweep",
+    "Extends end with max, handles nesting",
+    "Complexity stated; sort dominates"
+   ],
+   "context": "Watch intervals per user: list of [start_min, end_min], unsorted, overlapping.",
+   "followUp": null,
+   "hint": "Sort by start, sweep once keeping the current merged interval. O(n log n) from the sort; the sweep is O(n).",
+   "id": "py-merge-intervals",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Merge overlaps and return total watched minutes. This is sessionization's cousin — where does the same pattern show up in pipeline work?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def merge(intervals):\n    merged = []\n    for start, end in sorted(intervals):\n        if merged and start <= merged[-1][1]:\n            merged[-1][1] = max(merged[-1][1], end)\n        else:\n            merged.append([start, end])\n    return merged, sum(e - s for s, e in merged)",
+   "tags": [
+    "intervals",
+    "sorting"
+   ],
+   "title": "Merge overlapping intervals",
+   "topic": "DSA for data",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Knows groupby = consecutive runs only",
+    "O(1) state because sorted",
+    "Dict alternative and its memory cost named"
+   ],
+   "context": "Events sorted by user_id, too many to hold. Need per-user event count and last event time.",
+   "followUp": null,
+   "hint": "groupby only groups consecutive runs — correct here because input is sorted, a bug factory when it is not. Dict accumulator works unsorted but holds every key.",
+   "id": "py-groupby-sorted",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Aggregate in one streaming pass. Contrast with the unsorted case: what does itertools.groupby require, and what does a dict accumulator cost you?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from itertools import groupby\n\ndef per_user(events):  # events sorted by user_id\n    for user, group in groupby(events, key=lambda e: e[\"user_id\"]):\n        count, last = 0, None\n        for e in group:\n            count += 1\n            last = e[\"event_time\"]\n        yield user, count, last",
+   "tags": [
+    "groupby",
+    "streaming"
+   ],
+   "title": "Group-by without holding everything",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Decimal for money, with the reason",
+    "None + failure counting, not 0",
+    "Ambiguous date format flagged, not guessed"
+   ],
+   "context": "rows with amount as \"150.00\", \"\", None, or 150; dates as \"2026-01-15\" or \"01/15/2026\"",
+   "followUp": null,
+   "hint": "Return None plus count failures; never silently turn garbage into 0 — that corrupts sums invisibly. Decimal for money, not float (your DECIMAL vs FLOAT incident is the cautionary tale).",
+   "id": "py-schema-coerce",
+   "level": 1,
+   "minutes": 8,
+   "prompt": "Write a cleaning function for amount and date that never raises on a single row, and decide what unparseable values become — and how you would know it happened.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from decimal import Decimal, InvalidOperation\nfrom datetime import date\n\ndef clean_amount(v):\n    if v is None or v == \"\":\n        return None\n    try:\n        return Decimal(str(v))\n    except InvalidOperation:\n        return None  # caller counts Nones per column\n\ndef clean_date(v):\n    if not v:\n        return None\n    s = str(v).strip()\n    parts = s.split(\"-\")\n    if len(parts) == 3 and len(parts[0]) == 4:\n        y, m, d = int(parts[0]), int(parts[1]), int(parts[2])\n    else:\n        parts = s.split(\"/\")\n        if len(parts) != 3:\n            return None\n        m, d, y = int(parts[0]), int(parts[1]), int(parts[2])\n    try:\n        return date(y, m, d).isoformat()  # rejects 2026-02-30\n    except ValueError:\n        return None",
+   "tags": [
+    "types",
+    "decimal",
+    "data-quality"
+   ],
+   "title": "Coerce messy types at the boundary",
+   "topic": "Data quality",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Streams input, no full load",
+    "Malformed lines skipped/counted deliberately",
+    "Memory bound = distinct codes, escape hatch named"
+   ],
+   "context": "log lines (strings); error code is the second whitespace-separated field, when present",
+   "followUp": null,
+   "hint": "Counter.update over a generator; most_common(5) uses a heap internally. Unbounded distinct keys = unbounded memory; approximate counting (count-min sketch) or push aggregation to SQL/Spark.",
+   "id": "py-counter-errors",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Return the 5 most common error codes, streaming the input. Handle malformed lines. Then: the code space explodes to millions of distinct values — what changes?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import Counter\n\ndef top_errors(lines, k=5):\n    counts = Counter()\n    for line in lines:\n        parts = line.split()\n        if len(parts) >= 2:\n            counts[parts[1]] += 1\n    return counts.most_common(k)",
+   "tags": [
+    "counter",
+    "streaming"
+   ],
+   "title": "Counter: top error codes from a stream",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "No KeyError dance in the loop",
+    "Decimal for money totals",
+    "Converted to plain dict at return"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "defaultdict(lambda: defaultdict(lambda: [0, Decimal(0)])) or setdefault chains. Returning defaultdict means a later read of a missing key silently creates it — convert at the boundary.",
+   "id": "py-nested-defaultdict",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "From claim dicts, build provider -> status -> [count, total_amount]. Then convert it to plain dicts for JSON output — why does defaultdict leak bugs if you return it as-is?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import defaultdict\nfrom decimal import Decimal\n\ndef summarize(claims):\n    agg = defaultdict(lambda: defaultdict(lambda: [0, Decimal(\"0\")]))\n    for c in claims:\n        cell = agg[c[\"provider_id\"]][c[\"status\"]]\n        cell[0] += 1\n        cell[1] += Decimal(str(c[\"amount\"]))\n    return {p: dict(s) for p, s in agg.items()}",
+   "tags": [
+    "defaultdict",
+    "aggregation"
+   ],
+   "title": "Nested aggregation with defaultdict",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "No list() until consumption",
+    "Early stop = early file stop",
+    "Per-row error isolation inside parse"
+   ],
+   "context": "JSON-lines file, potentially huge; need paid claims over 1000 as dicts",
+   "followUp": null,
+   "hint": "Each stage yields; the file is read only as the consumer pulls. Stopping early stops reading. Exceptions surface at consumption time, far from the pipeline definition — wrap per-row errors inside the parse stage.",
+   "id": "py-generator-pipeline",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Build parse -> filter -> transform as chained generators so nothing materializes until consumed. Prove laziness: what happens if the consumer stops after 10 rows? Where does an exception in line 1,000,000 surface?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import json\n\ndef parse(lines):\n    for line in lines:\n        try:\n            yield json.loads(line)\n        except json.JSONDecodeError:\n            continue  # or quarantine with line number\n\ndef paid_big(rows):\n    for r in rows:\n        if r.get(\"status\") == \"paid\" and r.get(\"amount\", 0) > 1000:\n            yield r\n\n# with open(\"claims.jsonl\") as f:\n#     first10 = [r for _, r in zip(range(10), paid_big(parse(f)))]\n# Lazy: stopping after 10 rows reads only as many lines as needed;\n# a bad line at 1,000,000 surfaces only when the consumer reaches it.",
+   "tags": [
+    "generators",
+    "streaming",
+    "lazy"
+   ],
+   "title": "Lazy generator pipeline",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Temp file in same directory/filesystem",
+    "os.replace atomicity",
+    "S3 variant: manifest/marker written last"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Write to a temp name in the same filesystem, fsync, os.replace onto the final name — rename is atomic on POSIX. On S3: write to a staging prefix, then copy/manifest-last; consumers key off the manifest or _SUCCESS marker.",
+   "id": "py-atomic-write",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "A pipeline writes a CSV that a downstream job picks up by filename. A crash mid-write must never leave a partial file under the final name. Write it safely; extend the idea to object storage (S3-style) where rename is not atomic.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import os, tempfile\n\ndef write_atomic(path, write_fn):\n    directory = os.path.dirname(path) or \".\"\n    fd, tmp = tempfile.mkstemp(dir=directory, suffix=\".tmp\")\n    try:\n        with os.fdopen(fd, \"w\", newline=\"\") as f:\n            write_fn(f)\n            f.flush()\n            os.fsync(f.fileno())\n        os.replace(tmp, path)   # atomic rename\n    except BaseException:\n        os.unlink(tmp)\n        raise",
+   "tags": [
+    "atomicity",
+    "files",
+    "idempotency"
+   ],
+   "title": "Atomic file write: temp + rename",
+   "topic": "Pipelines",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Backoff grows, jitter added",
+    "Only transient errors retried",
+    "Idempotency precondition stated"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Jitter decorrelates clients so they do not retry in lockstep (thundering herd). Retry safety requires idempotency: a timed-out POST may have succeeded server-side; retry duplicates it without an idempotency key.",
+   "id": "py-retry-decorator",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Write a retry decorator: max attempts, exponential backoff with jitter, retry only on transient errors (429/5xx/timeout), never on 4xx client errors. Why jitter, and why is retrying a non-idempotent POST dangerous?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import random, time\nfrom functools import wraps\n\ndef retry(max_attempts=4, base=0.5, retryable=(TimeoutError, ConnectionError)):\n    def deco(fn):\n        @wraps(fn)\n        def wrapper(*args, **kwargs):\n            for attempt in range(max_attempts):\n                try:\n                    return fn(*args, **kwargs)\n                except retryable:\n                    if attempt == max_attempts - 1:\n                        raise\n                    delay = base * (2 ** attempt)\n                    time.sleep(delay + random.uniform(0, delay))\n        return wrapper\n    return deco",
+   "tags": [
+    "retry",
+    "backoff"
+   ],
+   "title": "Retry with exponential backoff and jitter",
+   "topic": "Ingestion",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "I/O vs CPU bound distinguished first",
+    "GIL explained without slogans",
+    "Pickling/serialization cost of processes"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "I/O-bound fetching: threads (or async) — GIL released during I/O wait. CPU-bound parsing: processes bypass the GIL, at serialization cost. Single-machine parallelism has a ceiling; distributed engines exist past it.",
+   "id": "py-threads-vs-processes",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Two jobs: (a) fetch 500 API pages, (b) parse/transform 2 GB of JSON on one machine. Threads, processes, or neither for each? Explain the GIL's role and when the honest answer is 'use Spark/SQL instead'.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "API fetch (I/O-bound): ThreadPoolExecutor — threads wait on sockets in parallel; GIL not the bottleneck.\nJSON transform (CPU-bound): ProcessPoolExecutor — true parallelism, but data must pickle between processes.\nPast one machine / memory: Spark or warehouse SQL. Do not hand-roll a distributed system in multiprocessing.",
+   "tags": [
+    "concurrency",
+    "gil"
+   ],
+   "title": "Threads vs processes: the GIL in data work",
+   "topic": "Performance",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Purity/staleness precondition",
+    "maxsize as memory guard",
+    "Preload-dict alternative for small dimensions"
+   ],
+   "context": "Enriching claims: provider_id -> region via a slow lookup; provider set is small, claim volume is large",
+   "followUp": null,
+   "hint": "Lookup must be pure/stable within the run (same id → same region). Unbounded cache on unbounded keys = memory leak; maxsize caps it. Small known dimension: preload dict once — simpler and predictable.",
+   "id": "py-lru-cache-lookup",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Speed up enrichment with caching. What must be true about the lookup for caching to be correct, what does maxsize protect against, and when do you preload a dict instead?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from functools import lru_cache\n\ndef cached_lookup(lookup, maxsize=10_000):\n    @lru_cache(maxsize=maxsize)\n    def region_for(provider_id):\n        return lookup(provider_id)  # slow, pure — cacheable\n    return region_for\n\n# Correct only if lookup is pure (same provider -> same region for the run). maxsize bounds memory if the key space explodes.\n# Small dimension alternative: preload a dict once instead.",
+   "tags": [
+    "caching",
+    "performance"
+   ],
+   "title": "Cache reference lookups with lru_cache",
+   "topic": "Performance",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "One row per stream in the heap",
+    "Tie-breaker avoids comparing payloads",
+    "O(n log K) / O(K) stated"
+   ],
+   "context": "K sorted event files (by event_time), each too big to load; produce one sorted stream",
+   "followUp": null,
+   "hint": "Heap holds one current row per file, keyed (event_time, file_index) so ties never compare row dicts. Pop smallest, push that file's next row. heapq.merge does this if inputs are sorted iterables.",
+   "id": "py-kway-merge",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Merge with a heap in O(n log K) time and O(K) memory. This is external sort's merge phase and Spark's sort-merge join cousin — say why. Handle empty files and equal timestamps deterministically.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\n\ndef merge_sorted(streams):\n    heap = []\n    for idx, it in enumerate(streams):\n        it = iter(it)\n        row = next(it, None)\n        if row is not None:\n            heapq.heappush(heap, (row[\"event_time\"], idx, row, it))\n    while heap:\n        _, idx, row, it = heapq.heappop(heap)\n        yield row\n        nxt = next(it, None)\n        if nxt is not None:\n            heapq.heappush(heap, (nxt[\"event_time\"], idx, nxt, it))",
+   "tags": [
+    "heap",
+    "merge",
+    "external-sort",
+    "top-tier"
+   ],
+   "title": "K-way merge of sorted files",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "bisect_right minus one, explained",
+    "Before-history case handled",
+    "SCD2 join equivalence named"
+   ],
+   "context": "Provider region history: sorted list of (effective_date, region). Claims need the region effective on encounter_date.",
+   "followUp": null,
+   "hint": "bisect_right(dates, encounter_date) - 1 gives the last version effective on/before the claim. Index -1 = claim predates all history (inferred/unknown member). Same logic as BETWEEN effective_from AND effective_to.",
+   "id": "py-bisect-timestamps",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Resolve region as-of encounter_date for many claims without scanning history each time. Which bisect variant, what does index 0 mean, and how does this map to the SQL SCD2 date-range join?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from bisect import bisect_right\n\ndef region_asof(history_dates, history_regions, day):\n    i = bisect_right(history_dates, day) - 1\n    return history_regions[i] if i >= 0 else None",
+   "tags": [
+    "bisect",
+    "scd",
+    "point-in-time"
+   ],
+   "title": "bisect: point-in-time lookup",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "UTC storage, local reporting",
+    "Ambiguous/nonexistent local times named",
+    "Naive datetime failure mode"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Store UTC instants; convert to local only for reporting/business dates. Naive datetimes carry no offset, so comparisons/subtraction silently assume same zone. Ambiguous local times need fold disambiguation — another reason to ingest with offsets.",
+   "id": "py-datetime-tz",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Parse '2026-11-01T01:30:00' in America/Chicago — that local time happens twice (fall back). How do zoneinfo-aware datetimes handle it, why are naive datetimes a pipeline bug farm, and what do you store?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from datetime import datetime, timezone\nfrom zoneinfo import ZoneInfo\n\n# ingest with offset -> aware -> normalize to UTC for storage\ndt = datetime.fromisoformat(\"2026-11-01T01:30:00-05:00\")\nstored = dt.astimezone(timezone.utc)\n# reporting: convert back\nlocal = stored.astimezone(ZoneInfo(\"America/Chicago\"))\n# never: naive arithmetic across zones, or local wall time as a key",
+   "tags": [
+    "datetime",
+    "timezone"
+   ],
+   "title": "Timezone-aware datetimes and DST",
+   "topic": "Dates",
+   "track": "Python"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Decimal constructed from string",
+    "Explicit rounding mode",
+    "Ties to the DECIMAL(10,2) vs FLOAT root cause"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Binary float cannot represent 0.1 exactly; errors accumulate and comparisons flip. Decimal from string, quantize to 0.01 with an explicit rounding mode agreed with finance — the mode is part of the metric definition.",
+   "id": "py-decimal-rounding",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Sum service amounts and round to cents the way finance expects. Why is float disqualified (your DECIMAL vs FLOAT incident), what does quantize do, and when does ROUND_HALF_EVEN vs ROUND_HALF_UP matter?",
+   "script": {
+    "close": "So: Decimal from string, quantize to cents, rounding mode agreed and tested — the same lesson as DECIMAL end to end in the warehouse.",
+    "open": "I have a scar that answers the first part: a client delivery where two models disagreed on amounts by a cent here and there, and the root cause was one side carrying money as DECIMAL(10,2) and the other as FLOAT. Float is disqualified for money because binary floating point can't represent most cent values exactly — 0.1 has no exact binary form — so errors accumulate and comparisons flip at the margins.",
+    "talk": [
+     "In Python that means Decimal, constructed from a string — Decimal('0.1') is exact, Decimal(0.1) inherits the float's error before you've done anything. Sum the service amounts as Decimals, then quantize to cents: quantize(Decimal('0.01')) forces exactly two decimal places.",
+     "The rounding mode is part of the metric definition, not an implementation detail. ROUND_HALF_UP is what finance usually expects — a half cent rounds up. ROUND_HALF_EVEN, banker's rounding, rounds halves to the even cent and reduces systematic bias over huge volumes. They differ exactly on the .005 case, so I'd agree the mode with whoever owns the number, document it, and test that boundary case explicitly."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "from decimal import Decimal, ROUND_HALF_UP\n\ndef total_amount(services):\n    total = sum((Decimal(str(s[\"amount\"])) for s in services), Decimal(\"0\"))\n    return total.quantize(Decimal(\"0.01\"), rounding=ROUND_HALF_UP)\n\n# Decimal(0.1) inherits float error; Decimal(\"0.1\") is exact.\n# Rounding mode: agree it, document it, test the .005 case.",
+   "tags": [
+    "decimal",
+    "money",
+    "your-work"
+   ],
+   "title": "Decimal money: quantize and rounding modes",
+   "topic": "Data quality",
+   "track": "Python",
+   "highLevel": [
+    "“I have the scar: two models disagreeing on amounts by cents because one side was DECIMAL(10,2) and the other FLOAT — binary floating point can't represent most cent values exactly, so money in float is disqualified. In Python: Decimal constructed from a string, never from a float; sum as Decimals; quantize to cents. Rounding mode is part of the metric definition — HALF_UP versus HALF_EVEN differ exactly on the half-cent — so agree it with the number's owner and test that boundary.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“I have a scar that answers the first part: a client delivery where two models disagreed on amounts by a cent here and there, and the root cause was one side carrying money as DECIMAL(10,2) and the other as FLOAT. Float is disqualified for money because binary floating point can't represent most cent values exactly. Here's that incident in full, then the Python side.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“This is from a client delivery on Airflow. Two models were supposed to agree on amount per transaction — same transactions, same amounts, two paths through the pipeline — and they didn't. The disagreements were small: a cent here, a cent there. And I'll say up front what made this interesting: the business logic in both models was fine. The bug was in the types. But I didn't know that at the start, and the investigation order is the story.”",
+      "“The stakes set the standard: wrong amounts at a client are a trust event. Clients make decisions on those numbers, and they reconcile them. 'Close enough' was never on the table, and neither was shipping while we figured it out — validation failure stops the delivery in our pattern, so the delivery waited for the answer.”"
+     ]
+    },
+    {
+     "heading": "Investigation: localize, then read the pattern",
+     "paragraphs": [
+      "“First, localize. I joined both models on transaction_id — full outer join, deliberately, because an inner join hides ids present on only one side, and one-sided ids would be a completely different bug: a filter difference, a dedup difference, late rows. I CASE-flagged each transaction as match, amount mismatch, only-in-A, or only-in-B, then counted each verdict and summed the absolute differences. How many, and how much — that's what you report before you sample anything.”",
+      "“Then read the pattern. The mismatches were tiny and cent-level. That pattern is diagnostic: if it were business logic, differences would be structured — a fee applied on one side, a tax treatment, amounts off by a percentage. If it were missing rows, we'd see one-sided ids. Cent-level noise points at rounding. So: source versus transformation. The source data checked out — same amounts going in. Which left how each model carried the amount through.”"
+     ]
+    },
+    {
+     "heading": "Root cause: DECIMAL versus FLOAT",
+     "paragraphs": [
+      "“One model carried amount as DECIMAL(10,2). The other carried it as FLOAT. That's the whole bug. DECIMAL is exact base-10 arithmetic — cent values are representable exactly. FLOAT is binary floating point — most cent values have no exact binary representation, so they're stored as approximations, and arithmetic on them rounds differently than exact decimal arithmetic. Both models computed 'correctly' under their own type definitions, and they rounded apart by a cent here and there.”",
+      "“That reframed the disagreement completely. It wasn't whose logic was better. It was that 'amount' had two definitions in the system — two type contracts — and nothing enforced agreement between them. Code review hadn't caught it because both models looked right in isolation; types are exactly the kind of thing review glosses over when the logic reads correctly.”"
+     ]
+    },
+    {
+     "heading": "Fix and prevention as mechanism",
+     "paragraphs": [
+      "“The fix was aligning the types, but the ending I care about is prevention as a mechanism, not a resolution. Money became DECIMAL end to end, with type contracts at model boundaries — the cast happens once, in staging, and every model downstream inherits it. And an amount-reconciliation check went into the pre-delivery validation gate: join the models, count mismatches including one-sided ids, and if that count is anything but zero, the delivery stops.”",
+      "“That's the lesson I carried into everything after: correctness you have to remember isn't correctness. I don't have to remember to check types anymore — the pipeline refuses to deliver when the numbers disagree. And the one-line moral for the next engineer: when amounts disagree by a cent, check the types before you check the logic.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“In Python: Decimal from string, quantize to cents, rounding mode agreed with whoever owns the number and tested at the half-cent boundary. Same lesson as DECIMAL end to end in the warehouse — types are part of the metric definition.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Money in Python: Decimal from string, quantize, agree the mode",
+     "lang": "Python · decimal",
+     "code": "from decimal import Decimal, ROUND_HALF_UP\n\n# Exact: constructed from a string.\nprice = Decimal(\"0.1\")\n# Already wrong: inherits the float's binary error.\nbad = Decimal(0.1)          # 0.1000000000000000055511...\n\ntotal = sum(Decimal(str(s[\"amount\"])) for s in services)\ntotal = total.quantize(Decimal(\"0.01\"),\n                       rounding=ROUND_HALF_UP)\n# ROUND_HALF_UP vs ROUND_HALF_EVEN differ exactly on\n# the half-cent case: agree the mode with whoever\n# owns the number, document it, test that boundary.",
+     "explain": [
+      "Same scar as the warehouse: FLOAT/DECIMAL(10,2) rounding apart. In Python, Decimal from string is exact; Decimal from float imports the error before you start.",
+      "Quantize forces exactly two decimal places; the rounding mode is part of the metric definition, not an implementation detail."
+     ]
+    },
+    {
+     "title": "The root cause was in the types, not the logic",
+     "lang": "SQL · DECIMAL vs FLOAT",
+     "code": "-- Compare how each model CARRIES the amount:\ndescribe table model_a;   -- amount  NUMBER(10,2)\ndescribe table model_b;   -- amount  FLOAT   <-- the bug\n\n-- FLOAT is binary floating point: most cent values\n-- have no exact representation, so the two sides\n-- round differently and disagree by a cent.\nselect 0.1::float + 0.2::float;   -- not exactly 0.3\n\n-- The fix is a type contract, money end to end:\namount::number(10, 2) as amount",
+     "explain": [
+      "DECIMAL/NUMBER(10,2) is exact base-10 — cents are representable. FLOAT is approximate binary — fine for measurements, wrong for money.",
+      "Both models' logic was correct; they disagreed because 'amount' had two type definitions. That's the sentence that reframes the whole story."
+     ]
+    },
+    {
+     "title": "Localize it: join both models, flag, count, sample",
+     "lang": "SQL · reconciliation",
+     "code": "select\n    case\n        when a.transaction_id is null then 'only in B'\n        when b.transaction_id is null then 'only in A'\n        when a.amount <> b.amount     then 'amount mismatch'\n        else 'match'\n    end                              as verdict,\n    count(*)                         as n,\n    sum(abs(a.amount - b.amount))    as total_diff\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\ngroup by 1;\n\n-- Then sample the mismatches and READ the pattern:\n-- cent-level differences = rounding, not logic.",
+     "explain": [
+      "Full outer join, not inner: ids present on only one side are a different bug (filter, dedup, late rows) and an inner join hides them.",
+      "The pattern is the diagnosis: tiny cent-level diffs point at rounding/types; big or structured diffs would point at logic or missing rows.",
+      "Count and sum the disagreement before sampling — 'how many, how much' is what a stakeholder actually needs."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Amount mismatch — exact details",
+    "numbers": [
+     "Differences: cent-level, a cent here and there — that pattern is the diagnosis (rounding, not logic).",
+     "Types: DECIMAL(10,2) on one side, FLOAT on the other. Money cast: ::number(10,2).",
+     "Gate: mismatch count must be exactly 0 or the delivery stops.",
+     "Report first: how many mismatches, total absolute difference, one-sided ids — before sampling."
+    ],
+    "names": [
+     "Join key: transaction_id. Full outer join — an inner join hides ids present on only one side.",
+     "CASE verdicts: match / amount mismatch / only in A / only in B.",
+     "DECIMAL/NUMBER(10,2): exact base-10, cents representable. FLOAT: binary floating point, most cent values have no exact representation (0.1 + 0.2 ≠ 0.3 exactly).",
+     "Investigation order: localize → read pattern → source vs transformation → compare types → fix + gate.",
+     "Prevention: money DECIMAL end to end, type contracts at model boundaries, amount reconciliation in the pre-delivery validation gate."
+    ],
+    "steps": [
+     "1. Localize: full outer join both models on transaction_id, CASE-flag verdicts, count each, sum absolute differences.",
+     "2. Check one-sided ids separately — filter/dedup/late-row bug class, different from differing amounts.",
+     "3. Sample mismatches and read the pattern: cent-level = rounding; structured/percentage = logic; missing ids = join/filter.",
+     "4. Source vs transformation: source amounts checked out, so compare how each model carries amount.",
+     "5. Root cause: DECIMAL(10,2) vs FLOAT rounding apart. Both logics correct; 'amount' had two type definitions.",
+     "6. Fix types; encode prevention: DECIMAL end to end, boundary type contracts, reconciliation gate stops delivery on any mismatch."
+    ],
+    "probes": [
+     {
+      "q": "Why full outer join, not inner?",
+      "a": "“An inner join hides ids present on only one side — and those are a different bug: filter, dedup, or late rows. I need both verdicts in one query.”"
+     },
+     {
+      "q": "How did you rule out business logic?",
+      "a": "“The pattern: cent-level differences. Logic differences are structured — a fee, a tax treatment, a percentage. Cent noise is rounding.”"
+     },
+     {
+      "q": "Why is FLOAT wrong for money?",
+      "a": "“Binary floating point can't represent most cent values exactly, so arithmetic rounds differently than exact decimal. DECIMAL(10,2) is exact base-10.”"
+     },
+     {
+      "q": "Why didn't code review catch it?",
+      "a": "“Both models looked right in isolation — the logic was right. Types are what review glosses over, which is why the check became a gate, not a review habit.”"
+     },
+     {
+      "q": "What stops it recurring?",
+      "a": "“Money DECIMAL end to end, type contracts at boundaries, and amount reconciliation in the validation gate: mismatch count nonzero, delivery stops.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“When amounts disagree by a cent, check the types before you check the logic.”"
+     }
+    ]
+   }
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Exact-output assertions",
+    "Bad-row accounting tested",
+    "Empty/missing shapes covered"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Assert exact output rows and the bad-row count, not just no-exception. Edge cases encode the decisions (skip vs quarantine) so a refactor cannot silently change data behavior.",
+   "id": "py-testing-transforms",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Your flatten-services function ships to production. Write the pytest cases: happy path, empty services, missing amount, missing encounter, duplicate service rows. What do you assert beyond 'does not crash'?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def test_flatten_happy():\n    rows, bad = flatten([{\"claim_id\": \"C1\", \"encounter\": {\"encounter_id\": \"E1\"}, \"services\": [{\"code\": \"99213\", \"amount\": 150}]}])\n    assert rows == [{\"claim_id\": \"C1\", \"encounter_id\": \"E1\", \"service_code\": \"99213\", \"amount\": 150}]\n    assert bad == 0\n\ndef test_missing_amount_quarantined():\n    rows, bad = flatten([{\"claim_id\": \"C1\", \"services\": [{\"code\": \"x\"}]}])\n    assert rows == [] and bad == 1\n\ndef test_no_services_no_rows():\n    assert flatten([{\"claim_id\": \"C1\"}]) == ([], 0)",
+   "tags": [
+    "testing",
+    "pytest"
+   ],
+   "title": "Unit-test a transform: the cases that matter",
+   "topic": "Testing",
+   "track": "Python"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "In/out/quarantine counts per stage",
+    "Structured, queryable format",
+    "No payloads or PII in logs"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Rows in, rows out, rows quarantined by reason, duration, partition/date processed, validation results. Structured (key=value or JSON) so logs are queryable. Never log payloads/PII.",
+   "id": "py-structured-logging",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Design the log lines for a delivery pipeline stage: what numbers make a 3 a.m. failure diagnosable from logs alone? Connect to your count-at-every-stage validation pattern.",
+   "script": {
+    "close": "So the log line is a tiny validation gate: in, out, quarantined by reason, duration, date — structured, queryable, and no payloads.",
+    "open": "My rule from the delivery pipelines: log counts, not vibes. When a stage fails at 3 a.m., the log should tell you what went in, what came out, and what was quarantined, before you open a single query. That's the count-at-every-stage validation pattern, applied to logs.",
+    "talk": [
+     "Concretely, per stage: rows_in, rows_out, quarantined count broken down by reason, duration, the partition or logical date processed, and the validation verdict. Structured — key=value or JSON — so the logs are queryable rather than grep-and-pray. And never payloads or PII in logs; counts and ids of the run, not the data itself.",
+     "The accounting identity is what makes it diagnosable: rows_out plus quarantined should reconcile against rows_in under an explicit rule. When that identity breaks, you know the stage and the shape of the break — drop, duplication, fan-out — from the log line alone. That's the same reconciliation discipline that caught our DECIMAL(10,2) versus FLOAT amount mismatch before delivery."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "import logging, time\nlog = logging.getLogger(__name__)\n\ndef run_stage(name, rows_in, fn):\n    start = time.monotonic()\n    rows_out, quarantined = fn()\n    log.info(\"stage=%s rows_in=%d rows_out=%d quarantined=%d duration_s=%.1f\", name, rows_in, rows_out, quarantined, time.monotonic() - start)\n    assert rows_out + quarantined <= rows_in  # or explicit rule",
+   "tags": [
+    "logging",
+    "observability",
+    "your-work"
+   ],
+   "title": "Pipeline logging: counts, not vibes",
+   "topic": "Pipelines",
+   "track": "Python",
+   "highLevel": [
+    "“My rule from the delivery pipelines: log counts, not vibes. Per stage — rows in, rows out, quarantined by reason, duration, logical date, validation verdict — structured key=value or JSON so logs are queryable, and never payloads or PII. The accounting identity is the diagnostic: out plus quarantined reconciles against in, so when it breaks you know the stage and the shape — drop, duplication, fan-out — from the log line alone, before opening a query. The log line is a tiny validation gate.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — log counts, not vibes",
+     "paragraphs": [
+      "“My rule from the delivery pipelines: log counts, not vibes. When a stage fails at 3 a.m., the log should tell you what went in, what came out, and what was quarantined, before you open a single query. That's the count-at-every-stage validation pattern applied to logs — the log line is a tiny validation gate that happens to also be the debugging record.”"
+     ]
+    },
+    {
+     "heading": "What goes in the line",
+     "paragraphs": [
+      "“Concretely, per stage: rows_in, rows_out, quarantined count broken down by reason, duration, the partition or logical date processed, and the validation verdict. Structured — key=value or JSON — so the logs are queryable rather than grep-and-pray; you want to ask 'show me every run where quarantine rate exceeded a threshold' as a query, not an afternoon. And never payloads or PII in logs: counts and run identifiers, not the data itself. Logs get copied, retained, and read by people who should never see client payloads.”",
+      "“Duration belongs there too, because performance regressions are data-quality problems in slow motion: a stage whose duration doubles week over week is telling you volume or shape changed, and the log is where that trend is visible before it becomes a missed delivery window.”"
+     ]
+    },
+    {
+     "heading": "The accounting identity",
+     "paragraphs": [
+      "“The accounting identity is what makes it diagnosable: rows_out plus quarantined should reconcile against rows_in under an explicit rule — with filter, dedup, and late-row cases named and subtracted, not hand-waved. When that identity breaks, you know the stage and the shape of the break from the log line alone: output short means drops, output long means duplication or fan-out, quarantine spiking means the source changed shape. That's the same reconciliation discipline that caught our DECIMAL(10,2) versus FLOAT amount mismatch before delivery — prove agreement numerically instead of trusting it.”",
+      "“And the verdict field closes the loop with the gate: the log records not just what happened but whether validation passed and whether the delivery proceeded or stopped. Six months later, 'did we ship that day, and on what evidence?' should be answerable from logs alone.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“So the log line is: stage, date, in, out, quarantined by reason, duration, verdict — structured, queryable, no payloads. Counts, not vibes, and every number reconcilable against the stage before it.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Log counts, not vibes: the per-stage log line",
+     "lang": "Python · structured logging",
+     "code": "logger.info(\n    \"stage_complete\",\n    extra={\n        \"stage\": \"transform\",\n        \"logical_date\": ds,\n        \"rows_in\": landed,\n        \"rows_out\": transformed,\n        \"quarantined\": quarantined,      # by reason, ideally\n        \"duration_s\": elapsed,\n        \"validation\": \"pass\",            # gate verdict\n    },\n)\n# Accounting identity: rows_out + quarantined must\n# reconcile against rows_in under an explicit rule\n# (filter / dedup / late rows named, not hand-waved).\n# Never log payloads or PII: counts and run ids only.",
+     "explain": [
+      "When a stage fails at 3 a.m., this line tells you what went in, what came out, and what was quarantined before you open a single query.",
+      "Structured key=value/JSON so logs are queryable, not grep-and-pray. The identity rows_out + quarantined vs rows_in is what makes a break diagnosable from the log alone."
+     ]
+    },
+    {
+     "title": "Count at every stage; failure stops the delivery",
+     "lang": "Python · Airflow validation task",
+     "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
+     "explain": [
+      "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
+      "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
+      "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
+     ]
+    }
+   ]
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Date parameterized for backfill",
+    "Secrets out of code/logs",
+    "Exit code contract with orchestrator"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Logical date comes in as an argument (backfills rerun history). Config via environment/files, secrets from a secrets manager — never in code or logs. Non-zero exit on failure so the orchestrator sees it; idempotent for the same date.",
+   "id": "py-cli-config",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "A transform script will run from Airflow for a given date. Design its interface: date parameter, config, credentials, exit codes. Why must 'today' never be hardcoded inside?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import argparse, os, sys\n\ndef main():\n    p = argparse.ArgumentParser()\n    p.add_argument(\"--date\", required=True)       # logical date\n    p.add_argument(\"--env\", default=os.environ.get(\"ENV\", \"dev\"))\n    args = p.parse_args()\n    # credentials from environment/secret store, not code\n    # process exactly args.date; rerun = same result\n    return 0\n\nif __name__ == \"__main__\":\n    sys.exit(main())",
+   "tags": [
+    "cli",
+    "config",
+    "airflow"
+   ],
+   "title": "Pipeline script interface: args, config, secrets",
+   "topic": "Pipelines",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Validation concentrated at parse boundary",
+    "Frozen = hashable, immutable record",
+    "Schema-evolution cost acknowledged"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Parse once at the boundary into a typed record; typos become AttributeErrors at dev time, not NULLs in prod. Cost: conversion overhead and rigidity when schema evolves — keep raw payload alongside if fidelity matters.",
+   "id": "py-dataclass-records",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Raw dicts flow through three transform functions and keys get typo'd silently. Introduce a frozen dataclass for the claim record: parsing/validation in one place, then typed access downstream. What do you lose vs dicts?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from dataclasses import dataclass\nfrom decimal import Decimal\n\n@dataclass(frozen=True)\nclass Claim:\n    claim_id: str\n    provider_id: str\n    status: str\n    amount: Decimal\n\n    @classmethod\n    def from_raw(cls, r):\n        return cls(\n            claim_id=r[\"claim_id\"],\n            provider_id=r[\"encounter\"][\"provider\"][\"id\"],\n            status=r[\"status\"],\n            amount=Decimal(str(r[\"amount\"])),\n        )",
+   "tags": [
+    "dataclasses",
+    "typing"
+   ],
+   "title": "Typed records: dataclasses at the boundary",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both difference directions",
+    "Duplicates via Counter, not set",
+    "Memory bound and SQL escape hatch"
+   ],
+   "context": "source_ids and warehouse_ids: iterables of claim ids, possibly with duplicates",
+   "followUp": null,
+   "hint": "Sets: difference both ways; Counter for duplicates. O(n) average, memory O(unique ids) — past memory, SQL set operations or sorted merge win.",
+   "id": "py-set-operations",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Find missing-in-warehouse, extra-in-warehouse, and duplicated-in-source ids. State complexity and the memory caveat; when does this move to SQL EXCEPT instead?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import Counter\n\ndef reconcile(source_ids, warehouse_ids):\n    source, warehouse = list(source_ids), set(warehouse_ids)\n    counts = Counter(source)\n    return {\n        \"missing_in_warehouse\": set(source) - warehouse,\n        \"extra_in_warehouse\": warehouse - set(source),\n        \"duplicated_in_source\": {i for i, c in counts.items() if c > 1},\n    }",
+   "tags": [
+    "sets",
+    "reconciliation"
+   ],
+   "title": "Set operations for reconciliation in Python",
+   "topic": "Data Python",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Duplicate does not extend the window (stated and implemented)",
+    "Re-accepted id is not evicted by its stale queue entry (ts match check)",
+    "State bound stated: one TTL window of ids",
+    "Out-of-order/watermark caveat named unprompted"
+   ],
+   "context": "class WindowDeduper(ttl_seconds); seen(event_id, ts) -> True if duplicate within TTL of last accepted copy",
+   "followUp": "Out-of-order timestamps, and sizing the TTL against the lateness distribution.",
+   "hint": "Dict event_id -> accepted ts, plus a FIFO queue of (ts, event_id) for eviction. On each call, pop queue front while expired — but only delete from the dict if the queued ts still matches (the id may have been re-accepted). Amortized O(1).",
+   "id": "py-tt-window-deduper",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Exactly-once dedupe forever needs unbounded state; production dedupes within a window. Implement seen(event_id, ts): first copy accepted (False), a repeat within ttl_seconds of the accepted copy is a duplicate (True) and does not extend the window, a repeat after the TTL is accepted again. Evict expired ids so state stays bounded. Follow-up: out-of-order timestamps, and sizing the TTL against the lateness distribution.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import deque\n\nclass WindowDeduper:\n    def __init__(self, ttl_seconds):\n        self.ttl = ttl_seconds\n        self.accepted = {}       # event_id -> accepted ts\n        self.queue = deque()     # (ts, event_id) in arrival order\n\n    def seen(self, event_id, ts):\n        # evict expired entries from the front\n        while self.queue and ts - self.queue[0][0] > self.ttl:\n            old_ts, old_id = self.queue.popleft()\n            if self.accepted.get(old_id) == old_ts:\n                del self.accepted[old_id]\n        if event_id in self.accepted:\n            return True  # duplicate; window not extended\n        self.accepted[event_id] = ts\n        self.queue.append((ts, event_id))\n        return False\n\n# State is O(events within one TTL window), not O(all events).\n# Assumes roughly non-decreasing ts; heavy out-of-order arrival\n# needs a watermark: only evict behind watermark - ttl.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "streaming",
+    "dedupe",
+    "exactly-once"
+   ],
+   "title": "Streaming dedupe with a TTL window — bounded state",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Gap boundary: exactly gap_minutes apart stays in session",
+    "Duplicate timestamps count as events, do not break merging",
+    "Output sorted by (user_id, start)",
+    "Watermark finality rule stated for the streaming follow-up"
+   ],
+   "context": "merge_sessions(events, gap_minutes=30): events are (user_id, ts_minutes) in any order",
+   "followUp": "Streaming version with a watermark — when can a session be emitted as final, and what do you do with an event that arrives after that?",
+   "hint": "Group points per user, sort, sweep merging when next_ts - current_end <= gap. That is interval merging; the count rides along. The streaming answer is the interesting part: emit only when watermark passes session_end + gap.",
+   "id": "py-tt-merge-late-sessions",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Events arrive out of order (late data), so the sorted-stream sessionizer breaks. Merge each user's event points into sessions where consecutive events are at most gap_minutes apart; return [user_id, start, end, event_count] sorted by (user_id, start). Follow-up: streaming version with a watermark — when can a session be emitted as final, and what do you do with an event that arrives after that?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import defaultdict\n\ndef merge_sessions(events, gap_minutes=30):\n    by_user = defaultdict(list)\n    for user_id, ts in events:\n        by_user[user_id].append(ts)\n    out = []\n    for user_id in sorted(by_user):\n        points = sorted(by_user[user_id])\n        start = end = points[0]\n        count = 1\n        for ts in points[1:]:\n            if ts - end <= gap_minutes:\n                end = ts\n                count += 1\n            else:\n                out.append([user_id, start, end, count])\n                start = end = ts\n                count = 1\n        out.append([user_id, start, end, count])\n    return out\n\n# Streaming: a session is final only when the watermark passes\n# end + gap. Later events either reopen it (retraction/upsert\n# downstream) or go to a late-data side output — pick per the\n# correctness contract, and say which you picked.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "sessionization",
+    "late-data",
+    "intervals"
+   ],
+   "title": "Sessionize late, out-of-order events by merging intervals",
+   "topic": "Streaming",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Decrement-all step does not add the triggering item",
+    "Guarantee stated as > n/(k+1), with k counters",
+    "Counts are underestimates — direction of error named",
+    "Second-pass verification described"
+   ],
+   "context": "misra_gries(stream, k): return the counter dict after one pass with at most k counters",
+   "followUp": "Second pass to verify candidates exactly, and where this shows up in real systems (top talkers, hot keys, sketch-based monitoring).",
+   "hint": "On item x: increment if tracked; add with count 1 if a counter is free; else decrement every counter and drop zeros (x itself is not added). Anything above n/(k+1) provably survives; counts underestimate by at most n/(k+1).",
+   "id": "py-tt-heavy-hitters",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Find every item occurring more than n/(k+1) times in a stream too large to count exactly, holding only k counters. Implement Misra–Gries and state the guarantee precisely. Follow-up: second pass to verify candidates exactly, and where this shows up in real systems (top talkers, hot keys, sketch-based monitoring).",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def misra_gries(stream, k):\n    counters = {}\n    for x in stream:\n        if x in counters:\n            counters[x] += 1\n        elif len(counters) < k:\n            counters[x] = 1\n        else:\n            # decrement all; drop zeros; x is not counted\n            for key in list(counters):\n                counters[key] -= 1\n                if counters[key] == 0:\n                    del counters[key]\n    return counters\n\n# Guarantee: every item with true frequency > n/(k+1) is in\n# the final counters. Counts are underestimates, off by at\n# most n/(k+1). A second pass over stored data verifies the\n# candidates exactly — sketches nominate, exact counts decide.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "streaming",
+    "sketches",
+    "heavy-hitters"
+   ],
+   "title": "Heavy hitters in one pass — Misra–Gries bounded counters",
+   "topic": "Performance",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Removed field and added-nullable both breaking",
+    "int -> float safe; float -> int breaking (narrowing)",
+    "Added fields safe in this direction; can flip for forward compat",
+    "Breaking list sorted/deterministic"
+   ],
+   "context": "schema_compat(old, new): dicts field -> type ('int', 'float', 'string', 'bool', optional '?' suffix = nullable)",
+   "followUp": "Backward vs forward compatibility (Avro registry modes), and where this check runs in CI/CD for data contracts.",
+   "hint": "Iterate old fields: missing in new = breaking; type compare after stripping '?': widening map {'int': {'float'}}; nullable added = breaking even if base type widens. New-only fields are safe for readers of the old schema.",
+   "id": "py-tt-schema-compat",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. A producer wants to ship a schema change; decide if existing readers break. Rules: removing a field breaks; adding a field is safe; int -> float widens safely, every other type change breaks; making a field nullable (adding '?') breaks readers that assumed non-null, removing '?' is safe. Return {'compatible': bool, 'breaking': [sorted field names]}. Follow-up: backward vs forward compatibility (Avro registry modes), and where this check runs in CI/CD for data contracts.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WIDENING = {'int': {'float'}}\n\ndef schema_compat(old, new):\n    breaking = []\n    for field, old_type in old.items():\n        if field not in new:\n            breaking.append(field)\n            continue\n        new_type = new[field]\n        old_base, old_nullable = old_type.rstrip('?'), old_type.endswith('?')\n        new_base, new_nullable = new_type.rstrip('?'), new_type.endswith('?')\n        if new_nullable and not old_nullable:\n            breaking.append(field)  # readers assumed non-null\n        elif old_base != new_base and new_base not in WIDENING.get(old_base, set()):\n            breaking.append(field)\n    breaking.sort()\n    return {'compatible': not breaking, 'breaking': breaking}\n\n# This is backward compatibility (new data, old readers).\n# Forward compatibility flips the direction: old data, new\n# readers — then adding a required field is what breaks.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "schema-evolution",
+    "data-contracts"
+   ],
+   "title": "Schema compatibility checker — what breaks downstream?",
+   "topic": "Pipelines",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Single pass over iterators; neither side materialized",
+    "Tail handling after one side exhausts",
+    "Three disagreement classes kept separate (different bug classes)",
+    "Sortedness assumption named; unsorted fallback discussed"
+   ],
+   "context": "reconcile(left, right): iterables of (id, amount), sorted by id, ids unique per side",
+   "followUp": "Unsorted inputs (hash join vs sort-merge tradeoff), duplicate ids, and money comparison (Decimal, tolerance policy).",
+   "hint": "Two pointers advancing the smaller id — the merge step of merge sort. Equal ids compare amounts; smaller id is missing from the other side. Works on iterators with next() and a sentinel; never materialize either side.",
+   "id": "py-tt-reconcile-sorted",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Two systems should agree row for row; both extracts are sorted by id and too big to load. Classify every disagreement in one pass: ids only in left, only in right, and amount mismatches. Return {'only_left': [...], 'only_right': [...], 'mismatched': [[id, left_amount, right_amount], ...]}. Follow-up: unsorted inputs (hash join vs sort-merge tradeoff), duplicate ids, and money comparison (Decimal, tolerance policy).",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def reconcile(left, right):\n    only_left, only_right, mismatched = [], [], []\n    left_it, right_it = iter(left), iter(right)\n    l = next(left_it, None)\n    r = next(right_it, None)\n    while l is not None and r is not None:\n        if l[0] == r[0]:\n            if l[1] != r[1]:\n                mismatched.append([l[0], l[1], r[1]])\n            l = next(left_it, None)\n            r = next(right_it, None)\n        elif l[0] < r[0]:\n            only_left.append(l[0])\n            l = next(left_it, None)\n        else:\n            only_right.append(r[0])\n            r = next(right_it, None)\n    while l is not None:\n        only_left.append(l[0])\n        l = next(left_it, None)\n    while r is not None:\n        only_right.append(r[0])\n        r = next(right_it, None)\n    return {'only_left': only_left, 'only_right': only_right, 'mismatched': mismatched}\n\n# O(n+m) time, O(1) memory beyond the report. This is the\n# same shape as the amount-mismatch investigation: join on id,\n# classify, then ask whether source or transform is at fault.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "reconciliation",
+    "merge-join",
+    "streaming"
+   ],
+   "title": "Reconcile two sorted streams — merge join, O(1) extra memory",
+   "topic": "Data quality",
+   "track": "Python"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Lazy refill capped at capacity; no background thread",
+    "Rejected request consumes nothing",
+    "Starts full (burst) and that choice is stated",
+    "Monotonic clock in production, injected clock in tests"
+   ],
+   "context": "class TokenBucket(capacity, refill_per_sec); allow(now, tokens=1) -> bool",
+   "followUp": "Distributed rate limiting (why per-instance buckets over-admit), and fixed-window vs sliding-window vs token bucket tradeoffs.",
+   "hint": "Lazy refill: on each call, tokens = min(capacity, tokens + (now - last) * refill_per_sec), then decide. No background thread. Rejecting must not consume partial tokens.",
+   "id": "py-tt-token-bucket",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Your ingestion client must respect an API rate limit without sleeping in tests: implement a token bucket where time is injected. Bucket starts full; tokens refill continuously, capped at capacity; allow() consumes if enough tokens, else rejects without consuming. Follow-up: distributed rate limiting (why per-instance buckets over-admit), and fixed-window vs sliding-window vs token bucket tradeoffs.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "class TokenBucket:\n    def __init__(self, capacity, refill_per_sec):\n        self.capacity = capacity\n        self.refill_per_sec = refill_per_sec\n        self.tokens = float(capacity)  # start full: burst allowed\n        self.last = None\n\n    def allow(self, now, tokens=1):\n        if self.last is not None:\n            elapsed = now - self.last\n            self.tokens = min(self.capacity, self.tokens + elapsed * self.refill_per_sec)\n        self.last = now\n        if self.tokens >= tokens:\n            self.tokens -= tokens\n            return True\n        return False  # reject without consuming\n\n# Injected clock = deterministic tests, no sleep. In\n# production now comes from time.monotonic(), never wall time\n# (clock adjustments would mint or burn tokens).",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "rate-limiting",
+    "ingestion"
+   ],
+   "title": "Token bucket rate limiter — deterministic, injected clock",
+   "topic": "Ingestion",
+   "track": "Python"
+  }
+ ],
+ "generator": {
+  "followUps": [
+   "What if the input doesn't fit in memory? — stream it with a generator, hold only current-group state, and name the sortedness assumption that makes one pass possible.",
+   "What if a record is malformed? — quarantine-and-count with the bad-row rate visible to a validation gate; never silently drop, never crash the batch.",
+   "How would you test this? — exact-output assertions on the happy path plus each edge shape, including the bad-row count."
+  ],
+  "topicTalk": {
+   "Python:Data Python": "With nested data I use .get() with defaults at every level so there's no KeyError path, and I decide explicitly per field: skip, default, or quarantine-and-count. Interviewers are listening for that decision more than the syntax.",
+   "Python:Data quality": "Data-quality Python is about refusing silent corruption: Decimal for money, None plus a failure count instead of a fake zero, ambiguous formats flagged rather than guessed. Every coercion is a decision I'd say out loud.",
+   "Python:Ingestion": "Ingestion code is judged on failure behavior: rate limits respected, retries idempotent, time injected for tests, and a bad record quarantined with a count rather than crashing or vanishing.",
+   "Python:Performance": "Performance here is algorithmic first — the right data structure, one pass instead of nested scans — and only then micro-optimization. I'd state the complexity before and after.",
+   "Python:Pipelines": "Pipeline Python has to be rerunnable: logical date as a parameter, never 'today' hardcoded, idempotent writes, structured count logging, and a non-zero exit on failure so the orchestrator actually sees it.",
+   "Python:Streaming": "Streaming in Python means generators and one pass: hold only the current group's state, emit as you go, O(1) or O(group) memory. And I'd name the assumption that makes it possible — usually sorted input — and what breaks without it."
+  },
+  "trackOpen": [
+   "Before I code, let me pin down the input shape and the failure policy — what a bad record does is a design decision, not an accident.",
+   "I'll start with the contract: what comes in, what goes out, and what happens to records that don't fit. Then the code is straightforward.",
+   "The happy path here is easy; the interview is in the edge cases, so let me name those first."
+  ]
+ },
+ "track": "Python"
+}

@@ -153,3 +153,54 @@ footer { max-width: 1100px; margin: 30px auto; padding: 0 18px 30px; color: var(
   main { padding: 12px; }
   .grid { grid-template-columns: 1fr; }
 }
+
+/* Three-length reveal, technical reference, memorize sheet */
+.length-toggle {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px;
+  border: 1px solid var(--line); background: var(--bg); border-radius: 10px;
+  padding: 4px; margin: 12px 0 8px;
+}
+.length-toggle button { border: none; background: transparent; color: var(--muted); font-weight: 600; padding: 8px 4px; }
+.length-toggle button.active { background: var(--accent); color: #fff; }
+.high-level { background: var(--accent-soft); border-radius: var(--radius); padding: 12px 14px; margin: 10px 0; }
+.high-level h4 { margin-top: 0; text-transform: uppercase; font-size: 13px; color: var(--accent); }
+.high-level p { font-size: 17px; line-height: 1.55; }
+.tech-ref, .detail-sheet, .danger { border-top: 1px solid var(--line); margin-top: 22px; padding-top: 6px; }
+.tech-block { margin: 14px 0; }
+.tech-title { margin-bottom: 0; }
+.tech-lang { margin: 2px 0 6px; font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, Consolas, monospace; }
+pre.tech-code {
+  background: #1c1c1c; color: #f2f2f2; border-radius: 8px; padding: 10px 12px;
+  overflow-x: auto; white-space: pre; font-size: 12.5px; line-height: 1.5; max-width: 100%;
+}
+.detail-title { font-weight: 700; }
+.probe-q { font-weight: 700; margin-bottom: 2px; }
+
+/* Resume deep-dive */
+.resume-entry {
+  display: block; width: 100%; text-align: left; margin: 0 0 14px;
+  border: 1px solid var(--accent); background: var(--card); padding: 14px;
+}
+.resume-entry-kicker { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--accent); }
+.resume-entry-title { display: block; font-size: 16px; font-weight: 600; margin: 4px 0; }
+.drill-card {
+  display: block; width: 100%; text-align: left; margin: 0 0 14px;
+  background: var(--ink); color: #fff; border: none; padding: 16px;
+}
+.drill-card .muted { color: #ccc; display: block; }
+.drill-cta { display: inline-block; margin-top: 10px; background: var(--accent); color: #fff; border-radius: 8px; padding: 8px 14px; font-weight: 700; }
+.resume-list { display: grid; gap: 8px; margin-bottom: 8px; }
+.resume-card {
+  display: block; width: 100%; text-align: left; background: var(--card);
+  border: 1px solid var(--line); padding: 12px;
+}
+.resume-card:hover { border-color: #999; }
+.resume-card-title { display: block; font-weight: 600; }
+.resume-card-bullet { display: block; color: var(--muted); font-size: 14px; margin: 2px 0; }
+.resume-card-meta { display: block; font-size: 12.5px; color: var(--muted); }
+.ready { color: var(--accent); font-weight: 700; }
+.needs { color: var(--warn); font-weight: 700; }
+.bullet-quote { background: var(--ink); color: #fff; border-radius: var(--radius); padding: 14px; margin: 12px 0; }
+.bullet-text { display: block; margin-top: 6px; font-size: 15.5px; line-height: 1.55; }
+details.variants { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: var(--card); }
+details.variants summary { cursor: pointer; font-weight: 600; font-size: 14px; }

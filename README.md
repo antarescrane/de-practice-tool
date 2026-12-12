@@ -5,14 +5,16 @@ exercises, for GitHub Pages. No build step, no server, no code execution.
 
 ## What's in here
 
-- `index.html` — the app shell (Today / Library / Random Session / Log)
+- `index.html` — the app shell (Today / Library / Resume / Random Session / Log)
 - `app.js` — all the logic; fetches the JSON files below and renders everything
 - `styles.css` — plain CSS, no dependencies
 - `data/*.json` — one file per track (sql, python, spark, modeling, design,
-  stories, dsa) plus `generator.json` (shared script-composition material:
-  anchor closes, framing/hint templates, concept-boundary paragraph)
+  stories, dsa), `generator.json` (shared script-composition material:
+  anchor closes, framing/hint templates, concept-boundary paragraph), and
+  `resume.json` (the 14 resume bullets — separate from the 231 exercises)
 
-231 exercises, 93 Top-tier (difficulty level 3). Top-tier is defined by
+231 exercises, 93 Top-tier (difficulty level 3), **plus 14 resume bullets**
+in the Resume tab. The bullets are not part of the 231 exercise count. Top-tier is defined by
 **level**, not by the literal `"top-tier"` tag — only 56 exercises carry that
 tag (the 36 top-tier-set exercises use `"top-tier-set"` / `"netflix-airbnb-bar"`
 instead, and `sql-cdc-merge` has no such tag). The ★ Top-tier filter keys off
@@ -24,13 +26,29 @@ level 3, so the counts agree.
   design → story. Weak spots (Rough, then Getting there) come first;
   exercises rated Solid graduate out. Plan is saved for the day; re-roll
   rebuilds it. Focuses: Mixed, ★ Top-tier prep (level 3 only), DSA focus.
-  Sizes 4 / 6 / 8 / 10.
+  Sizes 4 / 6 / 8 / 10. A Resume deep-dive entry at the top shows
+  bullets-solid progress (x/14) and the next bullet to drill.
 - **Library** — all 231 exercises with search, track/topic/level filters, and
   a ★ Top-tier filter.
+- **Resume** — every bullet across all three resume versions: 14 unique
+  bullets, grouped by role, each verbatim (with cross-version wordings).
+  Say it out loud first, then reveal the deep-dive at three lengths —
+  high-level (~35–45s, "say this, then stop and let them probe"), standard
+  (~2 min), really deep — plus the technical reference (queries/code
+  visualized), a "Memorize this — exact details" sheet, the hardest probes
+  with exact answers, and links to related drills. Rough / Getting there /
+  Solid rating and a specifics note per bullet, both saved in localStorage.
+  Filters: All bullets / Not solid yet / Needs specifics, plus a random
+  bullet drill weighted toward rough and never-tried bullets. 6 bullets are
+  ready to defend now; 8 are marked "needs your specifics" with bracketed
+  slots (baselines/names only Shawn knows) rather than invented details.
+  No company names in the resume data.
 - **Random Session** — pick a pool (all, Top-tier, weak spots, per-track) and
   a size; exercises come one at a time.
-- **Log** — streak, per-track coverage, weak spots, full history. Stored in
-  the browser's localStorage only; nothing leaves the device.
+- **Log** — streak, per-track coverage plus resume-bullet coverage
+  (x/14 solid, drilled count), weak spots, full history (resume drills show
+  as "Resume: <bullet title>"). Stored in the browser's localStorage only;
+  nothing leaves the device.
 - **Each exercise** — schema/context inline, answer box (draft saved as you
   type), hint, revealable interview script ("say it like this": open, talk,
   answer, call-outs, follow-ups, close), self-grading checklist, Rough /
@@ -48,6 +66,20 @@ level 3, so the counts agree.
   Task, Action, Result) ready to tell verbatim, with "Same story also
   answers" links reusing the same story across questions. A few STARs contain
   a bracketed "make it yours" slot only Shawn can fill.
+- **Three lengths + technical reference** — all 19 Stories questions, all 19
+  real-work exercises, and all 14 resume bullets reveal at three lengths:
+  High-level (~35–45 seconds, elevator telling), Standard (~2 min, the
+  default), and Really deep (full ~5-minute telling written out in full —
+  the claims story labels itself ~7 min from its actual word count). Under
+  every length sits the technical reference: the actual queries/code
+  visualized (raw claims JSON shape, slow re-parsing query vs dbt staging
+  extract-once SQL with typed casts, LATERAL FLATTEN services, dbt tests,
+  CDC MERGE, DECIMAL-vs-FLOAT reconciliation, DAG Factory config and
+  gates, Spark skew/grain/prune/broadcast), labeled as reconstructed
+  reference patterns to adapt, not verbatim production code. The four core
+  stories also carry a "Memorize this — exact details" sheet: exact
+  numbers, field/type names, steps in order, and exact answers to detail
+  probes.
 
 ## No auto-run, by design
 
@@ -83,9 +115,20 @@ Add an exercise to the matching `data/<track>.json` file: `id`, `track`,
 `scriptKind` (`bespoke` with a `script: {open, talk[], close}`, `composed`
 with `script: null`, or `star` for Stories), `followUp` (prompt-embedded
 interviewer follow-up for timed top-tier exercises, or `null`). Stories
-entries also carry `story` (the tell-this-story label), `storySections[]`
-(`{heading, paragraphs[]}` — the full STAR answer), `verify` ("make it
-yours" text or `null`), and `alsoFits[]` (`{label, id}` same-story links).
+entries also carry `story` (the tell-this-story label), `highLevel[]`
+(elevator telling paragraphs), `storySections[]` (`{heading, paragraphs[]}`
+— the standard STAR answer), `longSections[]` (the really-deep telling),
+`tech[]` (`{title, lang, code, explain[]}` technical reference blocks),
+optional `details` (memorize-this sheet: `{title, numbers[], names[],
+steps[], probes[{q, a}]}`), `verify` ("make it yours" text or `null`), and
+`alsoFits[]` (`{label, id}` same-story links). The 19 real-work exercises
+carry the same `highLevel[]` / `longSections[]` / `tech[]` / `details`
+fields; their standard length is the composed interview script.
+`data/resume.json` holds `bullets[]`: `id`, `role`, `title`, `bullet`
+(verbatim), optional `variants[]`, `appearsIn`, `readiness`
+(`deep` / `verify`), optional `verify`, `highLevel[]`, `standard[]`,
+`long[]`, `tech[]`, `details`, `danger[]` (`{q, a}` hardest probes), and
+`related[]` (`{id, label}` library drills).
 Generator material per track lives in the same file under `generator`
 (`trackOpen`, `topicTalk`, `followUps`). Shared material lives in
 `data/generator.json`.

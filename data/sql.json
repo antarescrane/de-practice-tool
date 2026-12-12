@@ -386,7 +386,145 @@
    ],
    "title": "Extract typed staging columns from VARIANT",
    "topic": "Snowflake",
-   "track": "SQL"
+   "track": "SQL",
+   "highLevel": [
+    "“This is a problem I've lived: claims landing in Snowflake as nested JSON in a VARIANT column, volume growing 80 to 250 GB a day, every query re-parsing the blob, key query at sixty minutes. The fix is extract once in dbt staging — path navigation with a cast, payload:encounter:provider:id::string, into typed columns with plain names. Guard the sharp edge: missing fields extract as NULL, not an error, so not_null tests on keys. Sixty to about fifteen minutes, every consumer faster at once.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“This is a problem I've lived, so I'll answer it the way we shipped it and then go as deep as you want. Healthcare claims landing in Snowflake as nested JSON in a VARIANT column; volume growing from about 80 to 250 GB a day; every downstream query re-parsing the blob; key query at roughly sixty minutes. The fix is extract once in staging — here's the full reasoning.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column. The structure was genuinely nested: the encounter inside the claim, provider and patient inside the encounter, and a services array hanging off the side, one element per service line. Landing it that way is reasonable — the source sends JSON, you land what the source sends. The problem was what happened next: every downstream query re-parsed that JSON to get at the same handful of fields. One query extracted provider_id with a path expression, another query extracted provider_id with a slightly different path expression, and so on across, roughly, fifteen consumers.”",
+      "“As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes. And I want to be precise about why, because the why is the whole story. Parsing a VARIANT path is per-row work, and we were paying it per row, per query, every run. Worse, a path expression inside a blob can't prune: Snowflake prunes partitions on real columns with min/max metadata, and there is no metadata for 'the provider_id buried inside this JSON'. So every query scanned and parsed far more than it needed. The tell, the measurement that convicted the architecture, was that cost scaled with how many queries touched the data, not just how much data there was. That's not a warehouse-size problem. That's a design problem.”"
+     ]
+    },
+    {
+     "heading": "Alternatives I rejected",
+     "paragraphs": [
+      "“There were two obvious alternatives and I rejected both explicitly. The first was a bigger warehouse: scale up, buy speed, move on. That rents your way out of a design problem — the parse-per-query cost stays, the fifteen definitions of provider_id stay, and the bill grows with volume forever. The second was optimizing queries one at a time, starting with whoever was loudest. That fixes one consumer and leaves fourteen others parsing JSON and drifting. Both treat symptoms. The shared cause was that parsing happened at query time, in every query, instead of once at the boundary.”",
+      "“There's a correctness angle too, not just performance. Fifteen path expressions defining the same field is fifteen chances for definitions to drift apart — one query casts to string, another doesn't, one handles a missing field, another silently doesn't. So the fix had to be one governed definition per field, in one place, that every consumer reads.”"
+     ]
+    },
+    {
+     "heading": "What I built",
+     "paragraphs": [
+      "“So in dbt staging, we extract the VARIANT once into typed columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status — real casts, plain names. The services array gets flattened once in its own staging model, one row per service line, amount cast to NUMBER(10,2) at the boundary. Intermediates stayed ephemeral or views — logic inlined as CTEs, no extra objects — and marts were tables and dynamic tables, the things consumers actually read. Incremental models used is_incremental() with a lookback window, because late-arriving claims taught us that a naive max-date filter drops real data; reprocessing a few days and merging on the key is cheap insurance.”",
+      "“One behavior I guarded explicitly, because it's the sharp edge of this whole pattern: a missing field in the JSON extracts as NULL, not an error. If the source renames a field, your extraction doesn't fail — it silently produces NULLs and every downstream number quietly changes. So the staging models carry not_null and unique tests on the keys. A source rename has to fail loudly at staging, not zero out a column in a mart. Around that, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, and validation failure stops the delivery rather than shipping questionable numbers.”"
+     ]
+    },
+    {
+     "heading": "Measurement and result",
+     "paragraphs": [
+      "“Measurement was query timings before and after on comparable data, at stated volume — and I say 'about' because the numbers are about. The key query went from roughly sixty minutes to about fifteen, while volume tripled from 80 to 250 GB a day. Attribution matters here: one change at a time, measured each, is how I know the staging extraction did it and not noise or a quiet week. And every consumer got faster at once, including the queries nobody individually optimized, because the shared cause was fixed.”",
+      "“The surprises along the way are worth naming: the silent-NULL behavior, and late data breaking naive incremental filters until the lookback window went in. At the next 5x, I'd cluster staging on the real filter columns — encounter_date, provider_id — so pruning can skip most of the table, which only works because these are typed columns now; you can't cluster on a path inside a blob. Incremental merges over full refresh where volume justifies the complexity, workload isolation so backfills can't starve delivery queries, and cost tracked per consumer.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“So the staging table reads like a normal table, because that's the point: typed columns, plain names, tests on the keys, and downstream never touches the JSON again. Sixty to about fifteen minutes at triple the volume — and at the next 5x, clustering on the filter columns and incremental merges with a lookback.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    },
+    {
+     "title": "The services array: flatten once, at service grain",
+     "lang": "Snowflake SQL · LATERAL FLATTEN",
+     "code": "-- models/staging/stg_claim_services.sql\n-- One row per service line — a deliberate grain change,\n-- done once in staging instead of in every consumer query.\nselect\n    payload:claim_id::string              as claim_id,\n    service.value:code::string            as service_code,\n    service.value:amount::number(10, 2)   as amount\nfrom {{ source('raw', 'claims') }},\n     lateral flatten(input => payload:services) as service",
+     "explain": [
+      "LATERAL FLATTEN explodes the services array into rows; service.value is one array element, then the same path-and-cast pattern extracts its fields.",
+      "Say the grain out loud: stg_claims is one row per claim, this is one row per service line. Naming the grain of each model is a senior signal.",
+      "Money is cast to NUMBER(10,2) here, at the boundary — connect it to the amount-mismatch story: types are decided once, in staging."
+     ]
+    },
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Claims pipeline — exact details",
+    "numbers": [
+     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
+     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
+     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
+     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
+    ],
+    "names": [
+     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
+     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
+     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
+     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
+     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
+     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
+    ],
+    "steps": [
+     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
+     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
+     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
+     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
+     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
+     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
+     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
+    ],
+    "probes": [
+     {
+      "q": "Why not just a bigger warehouse?",
+      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”"
+     },
+     {
+      "q": "What does a missing field do?",
+      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”"
+     },
+     {
+      "q": "How do you know the fix caused the improvement?",
+      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”"
+     },
+     {
+      "q": "What's the grain of each model?",
+      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”"
+     },
+     {
+      "q": "Late-arriving claims?",
+      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”"
+     }
+    ]
+   }
   },
   {
    "anchor": "Your work",
@@ -421,7 +559,135 @@
    ],
    "title": "Spot the slow VARIANT query — and rewrite it",
    "topic": "Snowflake",
-   "track": "SQL"
+   "track": "SQL",
+   "highLevel": [
+    "“This query is the before picture from my claims pipeline: filter and group key are both path expressions into a VARIANT blob, so at 250 GB a day Snowflake parses every row's JSON just to decide if it qualifies — nothing can prune on an expression inside a blob. The rewrite is three lines against typed staging, because the expensive work happened once upstream. I'd also name the group key instead of GROUP BY 1. VARIANT is a landing format, not a query format.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“I recognize this query — it's the before picture from my claims pipeline. It looks harmless: count paid claims per patient. But look at where the work happens: the filter and the group key are both path expressions into a VARIANT blob, so at 250 GB a day Snowflake parses every row's JSON to decide whether the row qualifies, then parses it again to bucket it. Let me show you the whole disease, not just this symptom.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column. The structure was genuinely nested: the encounter inside the claim, provider and patient inside the encounter, and a services array hanging off the side, one element per service line. Landing it that way is reasonable — the source sends JSON, you land what the source sends. The problem was what happened next: every downstream query re-parsed that JSON to get at the same handful of fields. One query extracted provider_id with a path expression, another query extracted provider_id with a slightly different path expression, and so on across, roughly, fifteen consumers.”",
+      "“As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes. And I want to be precise about why, because the why is the whole story. Parsing a VARIANT path is per-row work, and we were paying it per row, per query, every run. Worse, a path expression inside a blob can't prune: Snowflake prunes partitions on real columns with min/max metadata, and there is no metadata for 'the provider_id buried inside this JSON'. So every query scanned and parsed far more than it needed. The tell, the measurement that convicted the architecture, was that cost scaled with how many queries touched the data, not just how much data there was. That's not a warehouse-size problem. That's a design problem.”"
+     ]
+    },
+    {
+     "heading": "Alternatives I rejected",
+     "paragraphs": [
+      "“There were two obvious alternatives and I rejected both explicitly. The first was a bigger warehouse: scale up, buy speed, move on. That rents your way out of a design problem — the parse-per-query cost stays, the fifteen definitions of provider_id stay, and the bill grows with volume forever. The second was optimizing queries one at a time, starting with whoever was loudest. That fixes one consumer and leaves fourteen others parsing JSON and drifting. Both treat symptoms. The shared cause was that parsing happened at query time, in every query, instead of once at the boundary.”",
+      "“There's a correctness angle too, not just performance. Fifteen path expressions defining the same field is fifteen chances for definitions to drift apart — one query casts to string, another doesn't, one handles a missing field, another silently doesn't. So the fix had to be one governed definition per field, in one place, that every consumer reads.”"
+     ]
+    },
+    {
+     "heading": "What I built",
+     "paragraphs": [
+      "“So in dbt staging, we extract the VARIANT once into typed columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status — real casts, plain names. The services array gets flattened once in its own staging model, one row per service line, amount cast to NUMBER(10,2) at the boundary. Intermediates stayed ephemeral or views — logic inlined as CTEs, no extra objects — and marts were tables and dynamic tables, the things consumers actually read. Incremental models used is_incremental() with a lookback window, because late-arriving claims taught us that a naive max-date filter drops real data; reprocessing a few days and merging on the key is cheap insurance.”",
+      "“One behavior I guarded explicitly, because it's the sharp edge of this whole pattern: a missing field in the JSON extracts as NULL, not an error. If the source renames a field, your extraction doesn't fail — it silently produces NULLs and every downstream number quietly changes. So the staging models carry not_null and unique tests on the keys. A source rename has to fail loudly at staging, not zero out a column in a mart. Around that, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, and validation failure stops the delivery rather than shipping questionable numbers.”"
+     ]
+    },
+    {
+     "heading": "Measurement and result",
+     "paragraphs": [
+      "“Measurement was query timings before and after on comparable data, at stated volume — and I say 'about' because the numbers are about. The key query went from roughly sixty minutes to about fifteen, while volume tripled from 80 to 250 GB a day. Attribution matters here: one change at a time, measured each, is how I know the staging extraction did it and not noise or a quiet week. And every consumer got faster at once, including the queries nobody individually optimized, because the shared cause was fixed.”",
+      "“The surprises along the way are worth naming: the silent-NULL behavior, and late data breaking naive incremental filters until the lookback window went in. At the next 5x, I'd cluster staging on the real filter columns — encounter_date, provider_id — so pruning can skip most of the table, which only works because these are typed columns now; you can't cluster on a path inside a blob. Incremental merges over full refresh where volume justifies the complexity, workload isolation so backfills can't starve delivery queries, and cost tracked per consumer.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“The rewrite against staging is three lines — patient_id, count, where status equals paid, group by patient_id, named not positional — because the expensive work already happened once, upstream. VARIANT is a landing format, not a query format. Parse at the boundary, once, and pay for it once.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    },
+    {
+     "title": "Tests that guard the boundary",
+     "lang": "dbt schema YAML",
+     "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
+     "explain": [
+      "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
+      "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Claims pipeline — exact details",
+    "numbers": [
+     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
+     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
+     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
+     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
+    ],
+    "names": [
+     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
+     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
+     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
+     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
+     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
+     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
+    ],
+    "steps": [
+     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
+     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
+     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
+     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
+     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
+     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
+     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
+    ],
+    "probes": [
+     {
+      "q": "Why not just a bigger warehouse?",
+      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”"
+     },
+     {
+      "q": "What does a missing field do?",
+      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”"
+     },
+     {
+      "q": "How do you know the fix caused the improvement?",
+      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”"
+     },
+     {
+      "q": "What's the grain of each model?",
+      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”"
+     },
+     {
+      "q": "Late-arriving claims?",
+      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”"
+     }
+    ]
+   }
   },
   {
    "anchor": "Your work",
@@ -455,7 +721,132 @@
    ],
    "title": "Reconcile amounts: find mismatches between two models",
    "topic": "Data quality",
-   "track": "SQL"
+   "track": "SQL",
+   "highLevel": [
+    "“Real incident, client delivery: two models supposed to agree on amount per transaction, differing by cents. Order matters — first join on transaction_id, CASE-flag match versus mismatch, count and sample; check one-sided ids too, because an inner join hides them. Cent-level pattern says rounding, not logic. Source was clean; types weren't — DECIMAL(10,2) versus FLOAT rounding apart. Prevention is mechanism: money DECIMAL end to end, reconciliation in the validation gate before delivery. When amounts disagree by a cent, check types before logic.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — frame it for this question",
+     "paragraphs": [
+      "“This one is a real incident from a client delivery — Airflow pipeline, two models that were supposed to agree on amount per transaction, and they didn't. I'll walk it the way I actually investigated it, because the order matters: first prove where they disagree, then decide whether it's the source data or the transformation.”"
+     ]
+    },
+    {
+     "heading": "Situation, in depth",
+     "paragraphs": [
+      "“This is from a client delivery on Airflow. Two models were supposed to agree on amount per transaction — same transactions, same amounts, two paths through the pipeline — and they didn't. The disagreements were small: a cent here, a cent there. And I'll say up front what made this interesting: the business logic in both models was fine. The bug was in the types. But I didn't know that at the start, and the investigation order is the story.”",
+      "“The stakes set the standard: wrong amounts at a client are a trust event. Clients make decisions on those numbers, and they reconcile them. 'Close enough' was never on the table, and neither was shipping while we figured it out — validation failure stops the delivery in our pattern, so the delivery waited for the answer.”"
+     ]
+    },
+    {
+     "heading": "Investigation: localize, then read the pattern",
+     "paragraphs": [
+      "“First, localize. I joined both models on transaction_id — full outer join, deliberately, because an inner join hides ids present on only one side, and one-sided ids would be a completely different bug: a filter difference, a dedup difference, late rows. I CASE-flagged each transaction as match, amount mismatch, only-in-A, or only-in-B, then counted each verdict and summed the absolute differences. How many, and how much — that's what you report before you sample anything.”",
+      "“Then read the pattern. The mismatches were tiny and cent-level. That pattern is diagnostic: if it were business logic, differences would be structured — a fee applied on one side, a tax treatment, amounts off by a percentage. If it were missing rows, we'd see one-sided ids. Cent-level noise points at rounding. So: source versus transformation. The source data checked out — same amounts going in. Which left how each model carried the amount through.”"
+     ]
+    },
+    {
+     "heading": "Root cause: DECIMAL versus FLOAT",
+     "paragraphs": [
+      "“One model carried amount as DECIMAL(10,2). The other carried it as FLOAT. That's the whole bug. DECIMAL is exact base-10 arithmetic — cent values are representable exactly. FLOAT is binary floating point — most cent values have no exact binary representation, so they're stored as approximations, and arithmetic on them rounds differently than exact decimal arithmetic. Both models computed 'correctly' under their own type definitions, and they rounded apart by a cent here and there.”",
+      "“That reframed the disagreement completely. It wasn't whose logic was better. It was that 'amount' had two definitions in the system — two type contracts — and nothing enforced agreement between them. Code review hadn't caught it because both models looked right in isolation; types are exactly the kind of thing review glosses over when the logic reads correctly.”"
+     ]
+    },
+    {
+     "heading": "Fix and prevention as mechanism",
+     "paragraphs": [
+      "“The fix was aligning the types, but the ending I care about is prevention as a mechanism, not a resolution. Money became DECIMAL end to end, with type contracts at model boundaries — the cast happens once, in staging, and every model downstream inherits it. And an amount-reconciliation check went into the pre-delivery validation gate: join the models, count mismatches including one-sided ids, and if that count is anything but zero, the delivery stops.”",
+      "“That's the lesson I carried into everything after: correctness you have to remember isn't correctness. I don't have to remember to check types anymore — the pipeline refuses to deliver when the numbers disagree. And the one-line moral for the next engineer: when amounts disagree by a cent, check the types before you check the logic.”"
+     ]
+    },
+    {
+     "heading": "Close",
+     "paragraphs": [
+      "“So the comparison query is step one, not the whole answer: join, CASE-flag, count, sample, check one-sided ids, read the pattern, then compare types. And the prevention is a mechanism — money DECIMAL end to end, type contracts at boundaries, reconciliation in the gate.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Localize it: join both models, flag, count, sample",
+     "lang": "SQL · reconciliation",
+     "code": "select\n    case\n        when a.transaction_id is null then 'only in B'\n        when b.transaction_id is null then 'only in A'\n        when a.amount <> b.amount     then 'amount mismatch'\n        else 'match'\n    end                              as verdict,\n    count(*)                         as n,\n    sum(abs(a.amount - b.amount))    as total_diff\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\ngroup by 1;\n\n-- Then sample the mismatches and READ the pattern:\n-- cent-level differences = rounding, not logic.",
+     "explain": [
+      "Full outer join, not inner: ids present on only one side are a different bug (filter, dedup, late rows) and an inner join hides them.",
+      "The pattern is the diagnosis: tiny cent-level diffs point at rounding/types; big or structured diffs would point at logic or missing rows.",
+      "Count and sum the disagreement before sampling — 'how many, how much' is what a stakeholder actually needs."
+     ]
+    },
+    {
+     "title": "The root cause was in the types, not the logic",
+     "lang": "SQL · DECIMAL vs FLOAT",
+     "code": "-- Compare how each model CARRIES the amount:\ndescribe table model_a;   -- amount  NUMBER(10,2)\ndescribe table model_b;   -- amount  FLOAT   <-- the bug\n\n-- FLOAT is binary floating point: most cent values\n-- have no exact representation, so the two sides\n-- round differently and disagree by a cent.\nselect 0.1::float + 0.2::float;   -- not exactly 0.3\n\n-- The fix is a type contract, money end to end:\namount::number(10, 2) as amount",
+     "explain": [
+      "DECIMAL/NUMBER(10,2) is exact base-10 — cents are representable. FLOAT is approximate binary — fine for measurements, wrong for money.",
+      "Both models' logic was correct; they disagreed because 'amount' had two type definitions. That's the sentence that reframes the whole story."
+     ]
+    },
+    {
+     "title": "Prevention as a gate, not a resolution",
+     "lang": "SQL · validation gate",
+     "code": "-- Runs in the pre-delivery validation gate.\n-- If this returns anything but 0, the delivery stops.\nselect count(*) as mismatches\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\nwhere a.transaction_id is null\n   or b.transaction_id is null\n   or a.amount <> b.amount;",
+     "explain": [
+      "The ending to emphasize: you don't have to remember to check types — the pipeline refuses to deliver when amounts don't reconcile.",
+      "Correctness you have to remember isn't correctness. The gate is the mechanism; the type fix alone would have been a one-off."
+     ]
+    }
+   ],
+   "details": {
+    "title": "Amount mismatch — exact details",
+    "numbers": [
+     "Differences: cent-level, a cent here and there — that pattern is the diagnosis (rounding, not logic).",
+     "Types: DECIMAL(10,2) on one side, FLOAT on the other. Money cast: ::number(10,2).",
+     "Gate: mismatch count must be exactly 0 or the delivery stops.",
+     "Report first: how many mismatches, total absolute difference, one-sided ids — before sampling."
+    ],
+    "names": [
+     "Join key: transaction_id. Full outer join — an inner join hides ids present on only one side.",
+     "CASE verdicts: match / amount mismatch / only in A / only in B.",
+     "DECIMAL/NUMBER(10,2): exact base-10, cents representable. FLOAT: binary floating point, most cent values have no exact representation (0.1 + 0.2 ≠ 0.3 exactly).",
+     "Investigation order: localize → read pattern → source vs transformation → compare types → fix + gate.",
+     "Prevention: money DECIMAL end to end, type contracts at model boundaries, amount reconciliation in the pre-delivery validation gate."
+    ],
+    "steps": [
+     "1. Localize: full outer join both models on transaction_id, CASE-flag verdicts, count each, sum absolute differences.",
+     "2. Check one-sided ids separately — filter/dedup/late-row bug class, different from differing amounts.",
+     "3. Sample mismatches and read the pattern: cent-level = rounding; structured/percentage = logic; missing ids = join/filter.",
+     "4. Source vs transformation: source amounts checked out, so compare how each model carries amount.",
+     "5. Root cause: DECIMAL(10,2) vs FLOAT rounding apart. Both logics correct; 'amount' had two type definitions.",
+     "6. Fix types; encode prevention: DECIMAL end to end, boundary type contracts, reconciliation gate stops delivery on any mismatch."
+    ],
+    "probes": [
+     {
+      "q": "Why full outer join, not inner?",
+      "a": "“An inner join hides ids present on only one side — and those are a different bug: filter, dedup, or late rows. I need both verdicts in one query.”"
+     },
+     {
+      "q": "How did you rule out business logic?",
+      "a": "“The pattern: cent-level differences. Logic differences are structured — a fee, a tax treatment, a percentage. Cent noise is rounding.”"
+     },
+     {
+      "q": "Why is FLOAT wrong for money?",
+      "a": "“Binary floating point can't represent most cent values exactly, so arithmetic rounds differently than exact decimal. DECIMAL(10,2) is exact base-10.”"
+     },
+     {
+      "q": "Why didn't code review catch it?",
+      "a": "“Both models looked right in isolation — the logic was right. Types are what review glosses over, which is why the check became a gate, not a review habit.”"
+     },
+     {
+      "q": "What stops it recurring?",
+      "a": "“Money DECIMAL end to end, type contracts at boundaries, and amount reconciliation in the validation gate: mismatch count nonzero, delivery stops.”"
+     },
+     {
+      "q": "One-line lesson?",
+      "a": "“When amounts disagree by a cent, check the types before you check the logic.”"
+     }
+    ]
+   }
   },
   {
    "anchor": "Your work",
@@ -490,7 +881,60 @@
    ],
    "title": "CDC merge: land, dedupe, merge, flag deletes",
    "topic": "Pipelines in SQL",
-   "track": "SQL"
+   "track": "SQL",
+   "highLevel": [
+    "“The CDC pattern from my Fivetran and dbt work, in run order: land the changes, dedupe by key keeping latest — ROW_NUMBER partitioned by id, ordered by updated_at descending — merge inserts and updates with a staleness guard so replayed batches can't roll rows backwards, and flag deletes with is_deleted instead of physically deleting. Because it's a keyed merge with that guard, rerunning the same batch is a no-op — which is what makes retries and backfills safe.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — the pattern in order",
+     "paragraphs": [
+      "“This is the CDC pattern from my Fivetran and dbt work, and I'll narrate it in the order it actually runs, because each stage exists because of a specific way this goes wrong. Four beats: land the changes, dedupe by key keeping the latest, merge inserts and updates, and flag deletes rather than physically deleting. If you remember nothing else, remember that the dedupe comes before the merge and the staleness guard goes on the merge — those two details are where correctness lives.”"
+     ]
+    },
+    {
+     "heading": "Land and dedupe: latest per key wins",
+     "paragraphs": [
+      "“Stage one is landing: the change batch arrives as rows — id, payload, updated_at, a delete flag — and critically, the same id can appear several times in one batch. A record updated three times between syncs arrives as three change rows, in no guaranteed order. If you merge that batch directly into the target, you're applying stale states in arbitrary order and the final row is whichever change happened to apply last, not whichever is newest. That's a silent correctness bug: no error, just wrong current state.”",
+      "“So stage two dedupes before anything touches the target: row_number partitioned by id, ordered by updated_at descending, keep row one. In Snowflake, QUALIFY does that in a single step. Now the batch has exactly one row per id — the latest known state — and the merge downstream has a well-defined input. This is the same latest-per-group window pattern that shows up everywhere in data engineering; CDC is just where getting it wrong hurts most.”"
+     ]
+    },
+    {
+     "heading": "Merge with a staleness guard, flag deletes",
+     "paragraphs": [
+      "“Stage three is the MERGE itself: matched rows update, unmatched rows insert. But the guard I'd call out unprompted is the updated_at comparison on the matched branch — only apply the change if it's newer than what's already in the target. Without that guard, a replayed batch or an out-of-order delivery can roll a row backwards to an older state. With it, applying the same batch twice is a no-op, and an old batch arriving late changes nothing. That idempotency is what makes retries and backfills safe instead of scary.”",
+      "“Stage four: deletes are flagged — is_deleted — not physically removed. Downstream consumers and audits usually need to know a record existed and was deleted; a flag is reversible and auditable in a way a DELETE is not. And a flagged delete participates in the same staleness logic: a delete older than the current row shouldn't kill a newer row. The flag is just another state the merge applies, in timestamp order.”"
+     ]
+    },
+    {
+     "heading": "Verification and close",
+     "paragraphs": [
+      "“Verification follows the count-at-every-stage discipline: rows landed, distinct ids after dedupe, rows merged as inserts versus updates versus deletes, and a reconciliation that the target's row count moved by exactly the inserts minus the newly flagged deletes. When those counts tie, I can prove the batch applied correctly instead of asserting it.”",
+      "“So the one-sentence version: land, dedupe to latest-per-key, merge with a staleness guard, flag deletes — and rerun-safety falls out of the merge semantics. Whether Fivetran, dbt, or a hand-written MERGE does it, that's the shape of applying changes correctly.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "CDC merge: land, dedupe latest-per-key, merge, flag deletes",
+     "lang": "Snowflake SQL · MERGE",
+     "code": "merge into dim_target t\nusing (\n    -- dedupe the change feed: latest row per key wins\n    select * from (\n        select *,\n               row_number() over (\n                   partition by id\n                   order by updated_at desc\n               ) as rn\n        from stg_changes\n    ) where rn = 1\n) s\non t.id = s.id\nwhen matched and s.op = 'D'\n    then update set is_deleted = true\nwhen matched\n    then update set t.status = s.status,\n                    t.updated_at = s.updated_at\nwhen not matched\n    then insert (id, status, updated_at, is_deleted)\n         values (s.id, s.status, s.updated_at, false);",
+     "explain": [
+      "The four beats to say in order: land changes, dedupe by key keeping latest, merge inserts/updates, flag deletes instead of hard-deleting.",
+      "row_number() over partition by id order by updated_at desc is the dedupe — the same window-function pattern as latest-per-group anywhere."
+     ]
+    },
+    {
+     "title": "Count at every stage; failure stops the delivery",
+     "lang": "Python · Airflow validation task",
+     "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
+     "explain": [
+      "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
+      "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
+      "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
+     ]
+    }
+   ]
   },
   {
    "anchor": "Concept",

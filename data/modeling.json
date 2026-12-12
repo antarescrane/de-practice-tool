@@ -1,1 +1,767 @@
-{"exercises":[{"anchor":"Your work","checks":["Grain stated before columns","Additive vs non-additive handled","Degenerate dimension recognized"],"context":null,"followUp":null,"hint":"Grain first, everything follows. Additive measures sum across all dimensions; ratios/averages do not — store numerator and denominator. Attributes belong in dimensions.","id":"model-fact-grain","level":2,"minutes":10,"prompt":"Design a client-delivery fact table. First sentence out of your mouth: the grain — one row per what? Then keys, measures (additive vs not), and what you refuse to put in the fact and why.","script":{"close":"Grain first, additive measures only, attributes in dimensions — and then the validation counts can actually prove the table is what the grain sentence promised.","open":"The first sentence out of my mouth on any fact table is the grain, because everything else — keys, measures, what's allowed in the table — is downstream of it. For a client-delivery fact: one row per delivery event. One client, one file, one delivery timestamp. If I can't say that sentence cleanly, I don't understand the table yet.","talk":["Keys follow from the grain: client_key and date_key out to dimensions, and delivery_id as a degenerate dimension — an identifier that lives in the fact because there's no dimension table worth building for it. Measures have to be additive at this grain: row_count and amount_total sum correctly across clients, days, anything. The trap is precomputed averages or ratios — they don't sum, so I store the numerator and denominator and divide at query time.","What I refuse to put in the fact: descriptive attributes. Client name and segment belong in dim_client, once, where they can be corrected and historized. The moment attributes live in the fact, every correction is a fact-table update and every definition can drift. And grain discipline is also a validation concern — in the DAG Factory work, grain fan-out checks were a gate precisely because a join that breaks grain inflates every measure."]},"scriptKind":"bespoke","solution":"Grain: one row per delivery event (client, file, delivery timestamp). Keys: client_key, date_key, delivery_id (degenerate). Measures: row_count, amount_total (additive); store sum + count, never a precomputed average. Not in fact: client name/segment -> dim_client.","tags":["dimensional","grain","your-work"],"title":"Declare the grain of a fact table","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Surrogate key per version","Date-range join or load-time resolution","Type 1/3 tradeoffs named"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"Surrogate key per version, effective_from/effective_to, is_current flag. Fact stores the surrogate key of the version active at claim time — or join on provider_id + date between. Type 1 overwrites history.","id":"model-scd2","level":2,"minutes":12,"prompt":"Providers move regions and history must report claims under the region at the time of the claim. Design dim_provider and the join that gets historical reporting right. What do Type 1 and Type 3 give up?","script":null,"scriptKind":"composed","solution":"dim_provider(provider_key PK, provider_id, provider_name, region, effective_from, effective_to, is_current)\nFact carries provider_key resolved at load time by provider_id AND encounter_date BETWEEN effective_from AND effective_to.\nType 1: overwrite, history lost. Type 3: previous value only.","tags":["scd","dimensional"],"title":"SCD Type 2: provider changes region","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Both sides argued fairly","Columnar storage changes the old calculus","Decision tied to a stated workload"],"context":null,"followUp":null,"hint":"OBT: no joins, fast scans on columnar engines, but duplicated attributes, painful attribute updates, unclear grain. Star: conformed dimensions, single source per attribute, joins are cheap on modern warehouses.","id":"model-star-vs-obt","level":3,"minutes":12,"prompt":"Argue both sides, then decide for a stated case: analyst-facing warehouse on Snowflake, wide event data, mostly dashboard queries. When does one-big-table win and what does it cost in governance and update pain?","script":null,"scriptKind":"composed","solution":"OBT wins: read-heavy, denormalized, columnar pruning makes wide tables fine; nested STRUCT/ARRAY keep sub-entities. Costs: attribute updates touch every row, definitions drift, grain ambiguity, storage duplication. Star wins: conformed dims, governed metrics, history (SCD). Decide from query pattern + update pattern, not dogma.","tags":["dimensional","obt","top-tier"],"title":"Star schema vs one big table","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Three constructs correct","Insert-only + audit motivation","Concept vs experience boundary stated"],"context":null,"followUp":null,"hint":"Hub = business key, Link = relationship, Satellite = descriptive attributes with history. Built for audit + insert-only loading; costs join complexity, usually needs a dimensional layer on top for analysts.","id":"model-data-vault","level":3,"minutes":12,"prompt":"Explain Data Vault's three constructs and the problem it solves (auditability, parallel loading, changing sources). Be clear this is concept knowledge for you, not claimed experience — then say where you would and would not use it.","script":null,"scriptKind":"composed","solution":"Hub: business key + load metadata (insert-only). Link: relationship between hubs. Satellite: attributes + effective dating, attached to hub/link. Strengths: full audit trail, parallel/incremental loads, resilient to source change. Costs: many joins; publish star schema / marts on top.","tags":["data-vault","top-tier"],"title":"Data Vault: hubs, links, satellites","topic":"Data Vault","track":"Modeling"},{"anchor":"Your work","checks":["Layer definitions crisp","Layers-vs-environments correction made unprompted","Claims match record exactly ('Medallion-style')"],"context":null,"followUp":null,"hint":"On record: layers exist in each environment — bronze is not dev, silver is not test, gold is not prod. Bronze/silver staging in Databricks (QA as CI/CD), gold in Snowflake. Say 'Medallion-style', claim no Unity Catalog governance.","id":"model-medallion","level":2,"minutes":10,"prompt":"Explain bronze/silver/gold as you actually built it, and correct the common misconception. Where did staging, QA, and serving live in your setup?","script":{"close":"So: bronze raw, silver conformed, gold served; layers inside every environment, not instead of environments; Databricks for bronze/silver, Snowflake for gold in our case.","open":"I'll explain this the way we actually built it, and correct the misconception I hear most. We ran a Medallion-style architecture — I say 'Medallion-style' deliberately, because that's the accurate claim. Bronze is raw landed data, as-is. Silver is cleaned, conformed, typed — staging and intermediate logic. Gold is business-ready marts for consumption.","talk":["The misconception: bronze is not dev, silver is not test, gold is not prod. Layers are not environments. Each environment — dev, test, prod — contains its own bronze, silver, and gold. If you conflate them, you end up thinking 'promoting to gold' means 'promoting to production', and your whole deployment story gets confused.","In our build specifically: bronze and silver staging lived in Databricks, with QA handled as CI/CD, and gold lived in Snowflake where the marts and dynamic tables served consumers. The claims pipeline is a clean example — raw VARIANT payloads land in bronze, staging extracts them once into typed silver columns, and that extract-once step is what took the key query from sixty minutes to fifteen at 250 GB a day. Gold is where analysts and deliveries read from.","And I'd be careful about governance claims: I'm describing the layering and where it ran, not claiming a Unity Catalog governance setup I didn't build. Interviewers at good companies notice the difference between describing your system and reciting a vendor diagram."]},"scriptKind":"bespoke","solution":"Bronze: raw landed data, as-is. Silver: cleaned, conformed, typed (staging/intermediate). Gold: business-ready marts for consumption. Layers != environments: dev/test/prod each contain the layers. Your build: bronze/silver in Databricks, gold in Snowflake.","tags":["medallion","your-work"],"title":"Medallion: layers are not environments","topic":"Architecture","track":"Modeling"},{"anchor":"Concept","checks":["Grain drives the choice","Fan-out risk named","Query pattern decides, not habit"],"context":"RAW_CLAIMS(payload VARIANT), e.g. { \"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": { \"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": { \"id\": \"PROV-789\" }, \"patient\": { \"id\": \"PAT-012\" } }, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ] }","followUp":null,"hint":"Keep nested for document-style access; child table (one row per service) for service-level analysis; exploding into the claim fact changes grain and double-counts claim measures.","id":"model-nested-struct","level":2,"minutes":10,"prompt":"Services arrive as an array inside each claim. Model options: keep nested, flatten to a child table, or explode into the fact. Decide based on query patterns and grain, and name the fan-out risk.","script":null,"scriptKind":"composed","solution":"Nested: fidelity, no join, awkward aggregation. Child table claim_services(claim_id, code, amount): clean grain, join when needed, pre-aggregate before joining back to claim grain. Explode into fact: only if grain becomes per-service and claim measures are handled (allocated or dropped).","tags":["nested","grain"],"title":"Nested STRUCT/ARRAY vs flattening","topic":"Semi-structured","track":"Modeling"},{"anchor":"Concept","checks":["SCD version argument","Multi-source collision argument","Hash key tradeoff (collision risk, width)"],"context":null,"followUp":null,"hint":"Source keys collide across systems, change meaning, and cannot distinguish SCD versions. Surrogates insulate the warehouse. Hash keys are computable anywhere without a lookup — parallel loads, Data Vault style.","id":"model-keys","level":2,"minutes":8,"prompt":"Why do warehouses mint surrogate keys when the source already has IDs? Cover SCD versions, multiple source systems, and what hash keys buy in parallel loading.","script":null,"scriptKind":"composed","solution":"Surrogate key: warehouse-owned, stable, one per dimension version (SCD2 needs several rows per natural key). Natural key kept as an attribute for traceability. Hash key: deterministic from business key -> no central sequence/lookup, parallel loading, idempotent inserts.","tags":["keys","dimensional"],"title":"Natural keys, surrogate keys, hash keys","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Definition includes date basis + status + precision","Single governed home for the metric","Reconciliation check closes the loop"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"A governed metric in the semantic/mart layer, defined once: paid status only, encounter_date basis, DECIMAL precision. Your DECIMAL vs FLOAT mismatch is exhibit A for why precision is part of the definition.","id":"model-metric-definition","level":2,"minutes":10,"prompt":"Finance and product both report 'paid amount' and disagree. Design the fix: where the definition lives, what it must specify (statuses, date basis, refunds/denials, precision), and how you stop dashboard-level redefinition.","script":null,"scriptKind":"composed","solution":"Define once in the mart/semantic layer: paid_amount = SUM(amount) WHERE status='paid', by encounter_date, DECIMAL(12,2) end to end. Dashboards consume the metric; they do not re-derive it. Reconciliation test: mart total vs source total, daily.","tags":["metrics","governance"],"title":"One metric, one definition","topic":"Semantic layer","track":"Modeling"},{"anchor":"Concept","checks":["Type per attribute with reason","Type 6 = 1+2+3 hybrid understood","As-was vs as-is reporting distinguished"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"Type 0: never change. Type 1: overwrite (typo fixes). Type 2: new row per version (history). Type 6: Type 2 rows plus current value carried on all rows (as-was + as-is). Type 3: previous value column only.","id":"model-scd-types","level":2,"minutes":10,"prompt":"Provider attributes: legal name (never changes), display name (correct typos only), region (history matters), current region also needed on every historical row for 'as-is' reporting. Assign an SCD type to each and justify.","script":null,"scriptKind":"composed","solution":"Legal name: Type 0 (retain original). Display name typo: Type 1 (overwrite, no history). Region history: Type 2 (versioned rows, effective dates). Region as-is + as-was: Type 6 (Type 2 + current_region updated on all versions). Type 3: current + previous only; rarely enough.","tags":["scd","dimensional"],"title":"SCD types 0/1/2/3/6 compared","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Weighting preserves totals","Fan-out without weights named","Allocation assumption disclosed"],"context":null,"followUp":null,"hint":"Bridge: claim_key, diagnosis_key, weight (1/n). Amount × weight allocates across diagnoses and sums back to the total. Unweighted bridge double-counts sums; weighting is an allocation assumption to disclose.","id":"model-bridge-table","level":3,"minutes":11,"prompt":"A claim can have multiple diagnosis codes; analysts report claim amount by diagnosis without double-counting the total. Design the bridge with weighting factors and explain the allocation tradeoff.","script":null,"scriptKind":"composed","solution":"fact_claim(claim_key, amount, ...) bridge_claim_diagnosis(claim_key, diagnosis_key, weight) dim_diagnosis(diagnosis_key, code, description) Report: SUM(amount * weight) by diagnosis; weights per claim sum to 1, total preserved. Disclose: equal allocation is an assumption.","tags":["dimensional","bridge","top-tier"],"title":"Bridge tables: many-to-many in a star","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Facts never blocked by dimension lag","Surrogate key stability on backfill","Inferred-member monitoring"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"Insert a placeholder dimension row (natural key, attributes unknown, flag inferred) so facts load on time; when the real record arrives, update the placeholder in place (same surrogate key) — facts need no reload.","id":"model-late-arriving-dim","level":3,"minutes":11,"prompt":"Claims arrive for a provider_id not yet in dim_provider. Options: reject, hold, or inferred member row. Design the inferred-member flow including what happens when the real provider record lands.","script":null,"scriptKind":"composed","solution":"Fact load hits unknown provider_id: insert dim row (provider_id, name='Unknown', inferred_flag=true), mint surrogate key, load fact. Provider master arrives later: update that row's attributes, clear flag. Surrogate key unchanged, so loaded facts stay correct. Monitor inferred count/age; stale placeholders signal a broken dimension feed.","tags":["dimensional","late-arriving","top-tier"],"title":"Late-arriving dimensions and inferred members","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Drill-across failure explained","Single shared dimension definition","Bus matrix purpose"],"context":null,"followUp":null,"hint":"Non-conformed dims: drill-across queries disagree (different keys, definitions, SCD handling). Conformed: one shared dimension, same keys/attributes everywhere. Bus matrix: facts × dimensions grid showing sharing.","id":"model-conformed-dims","level":2,"minutes":10,"prompt":"Claims fact and payments fact both slice by provider and date, but each team built its own provider dimension. What breaks, what is a conformed dimension, and how does a bus matrix plan it?","script":null,"scriptKind":"composed","solution":"Problem: same provider, different keys/definitions per fact -> cross-fact reports cannot reconcile. Conformed dimension: single governed dim_provider and dim_date used by every fact. Bus matrix: rows = business processes/facts, columns = dimensions; marks show conformance plan.","tags":["dimensional","conformed"],"title":"Conformed dimensions and the bus matrix","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Row existence as information","Anti-join coverage query","Grain stated (per day/provider/plan)"],"context":null,"followUp":null,"hint":"Factless fact: keys only, one row per event/coverage combination. Answers coverage questions (who was eligible but never claimed = anti-join against claims fact). Count of rows is the measure.","id":"model-factless-fact","level":2,"minutes":9,"prompt":"Model 'which providers were in-network for which plans on which dates' and 'student attendance' — events/coverage with no numeric measure. Why a fact table at all, and what queries does it answer?","script":null,"scriptKind":"composed","solution":"fact_coverage(date_key, provider_key, plan_key) -- no measures; row existence is the fact. Eligible-but-no-claims: coverage LEFT JOIN claims fact on provider/date, keep unmatched. Also: attendance, promotions applied, assignments.","tags":["dimensional","factless"],"title":"Factless fact tables: coverage and events","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Milestone date keys + lag measures","Update-in-place tradeoff","Unknown/not-yet date handling"],"context":null,"followUp":null,"hint":"Accumulating snapshot: one row per claim, a date key per milestone, updated as it progresses; lags are columns. Transaction fact: one row per event, append-only, lifecycle queries need pivoting/self-joins.","id":"model-accumulating-snapshot","level":3,"minutes":12,"prompt":"Model claim lifecycle: submitted → reviewed → adjudicated → paid, with lag days between stages. Compare accumulating snapshot vs one row per event (transaction fact).","script":null,"scriptKind":"composed","solution":"fact_claim_lifecycle(claim_key, submitted_date_key, reviewed_date_key, adjudicated_date_key, paid_date_key, days_submit_to_review, days_review_to_pay, amount) Row updated at each milestone (unknown-date key until reached). Funnel/lag queries are trivial. Tradeoff: updates vs append-only event fact.","tags":["dimensional","snapshot","top-tier"],"title":"Accumulating snapshot: pipeline funnel fact","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Semi-additive handled in BI layer","Point-in-time query motivation","Snapshot vs transaction fact roles"],"context":null,"followUp":null,"hint":"Snapshot: one row per account per day with balance. Semi-additive: sums across accounts, never across time (average or last value instead). Summing daily balances over a month fabricates a meaningless number.","id":"model-periodic-snapshot","level":2,"minutes":9,"prompt":"Daily account balances / inventory levels: why a periodic snapshot fact, why balances are semi-additive, and what goes wrong summing balance across dates in a dashboard.","script":null,"scriptKind":"composed","solution":"fact_daily_balance(date_key, account_key, balance) Semi-additive: SUM across accounts OK; across dates use AVG or period-end value. Transaction fact alone cannot answer 'balance on March 3' without summing all history. Snapshot grain makes point-in-time trivial.","tags":["dimensional","snapshot","semi-additive"],"title":"Periodic snapshot: balances and inventory","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Classification correct","Numerator/denominator pattern","Distinct-count rollup trap"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"Additive: amount. Semi: balance (not across time). Non-additive: rates/ratios/distinct counts — store numerator+denominator, or compute distinct at query grain from atomic data; never sum precomputed rates or distincts.","id":"model-additive-measures","level":1,"minutes":7,"prompt":"Classify: claim amount, account balance, denial rate, distinct patients, unit price. For each non-additive one, what do you store instead so rollups stay correct?","script":null,"scriptKind":"composed","solution":"Amount: additive everywhere. Balance: semi-additive (not across time). Denial rate: store denied + total; divide at query. Distinct patients: non-additive across providers; compute from atomic rows or HLL sketches. Unit price: store amount + quantity.","tags":["dimensional","measures"],"title":"Additive, semi-additive, non-additive measures","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Degenerate dimension recognized","Junk dimension purpose","Columnar-era tradeoff argued"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"claim_id: degenerate dimension (key in fact, no dim table). Status/flags: junk dimension combining low-cardinality indicators into one small dim, or fact attributes in modern columnar practice — argue the tradeoff.","id":"model-junk-degenerate","level":2,"minutes":8,"prompt":"Where do claim_id, status, and a handful of low-cardinality flags (is_emergency, submission_channel, priority) belong in the star? Degenerate dimension vs junk dimension vs fact columns.","script":null,"scriptKind":"composed","solution":"claim_id: degenerate dimension in the fact (drill-through key, no attributes to store). Status + flags: junk dimension (one row per flag combination) keeps fact narrow; or low-cardinality columns in fact on columnar engines. Either way: not five separate tiny dimensions.","tags":["dimensional","junk-dimension"],"title":"Degenerate and junk dimensions","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Flattened fixed hierarchy","Ragged handling options","No recursion in reporting layer"],"context":null,"followUp":null,"hint":"Fixed hierarchy: flattened columns in the dimension (city, state, region...) — simple rollups. Ragged: parent-child bridge or level columns with repeated values; BI tools assume fixed levels, so flatten with placeholders.","id":"model-hierarchies","level":2,"minutes":9,"prompt":"Geography rolls city → state → region → country; org charts are ragged (varying depth). How do you model each in a dimension, and what breaks with ragged hierarchies in BI tools?","script":null,"scriptKind":"composed","solution":"Fixed: dim_geography(city, state, region, country) flattened; rollup = GROUP BY any level. Ragged org: bridge table (ancestor, descendant, depth) or level_1..level_n with node repeated down to leaf level. Recursive queries at report time: avoid.","tags":["dimensional","hierarchy"],"title":"Hierarchies: fixed, ragged, flattened","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Grain coarsening explicit","Incremental refresh by partition","Non-additive fallback rule"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"Aggregate at a coarser grain with additive measures; refresh incrementally by month partition. Aggregate awareness: BI rewrites queries whose grain is covered. Distinct counts/percentiles and finer grain fall back to atomic.","id":"model-aggregate-tables","level":3,"minutes":11,"prompt":"Dashboards over atomic claims are slow. Design an aggregate table (provider × month), its refresh strategy, and how the BI layer knows when it can use it. What queries must fall back to atomic?","script":null,"scriptKind":"composed","solution":"agg_provider_month(provider_key, month_key, claim_count, paid_amount, denied_count) Refresh: rebuild/merge affected months only. BI aggregate awareness routes covered queries here. Fallback to atomic: patient-level, distinct counts, percentiles, any dimension not in the aggregate.","tags":["dimensional","aggregation","top-tier"],"title":"Aggregate tables and drill-across","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Each normal form applied to the example","Transitive dependency identified","Denormalization as deliberate tradeoff"],"context":null,"followUp":null,"hint":"1NF: atomic values, no repeating groups. 2NF: non-key attributes depend on whole key. 3NF: no transitive dependencies (region depends on provider, not claim). Warehouse: star denormalizes dimensions for query simplicity/scan speed; integrity enforced at load.","id":"model-normalization","level":2,"minutes":10,"prompt":"Take a messy claims spreadsheet (repeating service columns, provider name+region on every row) through 1NF, 2NF, 3NF. Then argue why the warehouse deliberately denormalizes back for analytics.","script":null,"scriptKind":"composed","solution":"1NF: services become rows (child table), atomic cells. 2NF: attributes depend on the full key. 3NF: provider_name/region move to providers table (transitive dependency removed). Warehouse reverses deliberately: star schema trades update integrity (batch-loaded, controlled) for simple fast analytical queries.","tags":["normalization","fundamentals"],"title":"Normalization: 1NF to 3NF, and when to stop","topic":"Fundamentals","track":"Modeling"},{"anchor":"Concept","checks":["Cardinalities correct per pair","M:N resolved physically","Optionality → nullability + join type"],"context":null,"followUp":null,"hint":"Patient 1—N claims; claim N—1 provider; claim M—N diagnosis via bridge/junction. Optional relationship: nullable FK and LEFT JOIN reporting; mandatory: NOT NULL FK enforced at load.","id":"model-cardinality","level":1,"minutes":7,"prompt":"Model patients, claims, providers, services with cardinalities. Where do many-to-many relationships appear, how are they resolved physically, and what does optionality (zero-or-one vs exactly-one) imply for foreign keys and joins?","script":null,"scriptKind":"composed","solution":"patients 1-N claims; providers 1-N claims; claims 1-N claim_services; claims M-N diagnoses resolved by bridge/junction table with its own key. Optional (0..1): nullable FK, LEFT JOIN in reports. Mandatory (1): NOT NULL + relationship test.","tags":["er-modeling","cardinality"],"title":"Cardinality and relationship modeling","topic":"Fundamentals","track":"Modeling"},{"anchor":"Concept","checks":["History loss in state tables","Derived state from immutable log","CDC as capture mechanism"],"context":"claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)","followUp":null,"hint":"State table overwrites history. Event log appends every change (immutable, replayable); current state is a derived view. CDC from source DB captures changes without app cooperation. Land events raw; derive state in silver/gold.","id":"model-event-vs-state","level":3,"minutes":12,"prompt":"Claims table stores current status only; audit asks 'what was the status on March 1 and who changed it?' Compare state tables, event log + derived state, and CDC-captured history. What do you land in bronze?","script":null,"scriptKind":"composed","solution":"State-only: history destroyed on update. Event log: append-only changes with timestamps/actor; current state = latest event per claim (derived). CDC: log-based capture when app cannot emit events. Bronze lands events/CDC raw and immutable; state tables are rebuildable derivations.","tags":["event-modeling","cdc","top-tier"],"title":"Events vs state: immutable log modeling","topic":"Architecture","track":"Modeling"},{"anchor":"Concept","checks":["Facts keep observed ids; canonicalization via versioned mapping","As-was vs as-is reporting both supported","Deterministic vs probabilistic evidence separated","Merge/split/deletion paths all addressed"],"context":"Anonymous device ids, account ids, household ids; users log in, log out, share devices. Sample shape, not real company data.","followUp":"Two accounts merge — what happens to last quarter's reported numbers?","hint":"Identity graph edges (id_a, id_b, evidence, valid_from) plus a versioned mapping table (source_id -> canonical_id, effective dating). Facts keep the source id they arrived with; canonicalization happens at query/model time against a mapping version, so merges do not rewrite facts.","id":"model-tt-identity-resolution","level":3,"minutes":30,"prompt":"Timed, 30 min. Model identity so metrics can be computed as-was (what we knew then) and as-is (best current mapping), without rewriting history on every merge. Deterministic vs probabilistic matching, merge/split handling, and the privacy deletion path. Follow-up: two accounts merge — what happens to last quarter's reported numbers?","script":null,"scriptKind":"composed","solution":"Facts store the id as observed (device_id / account_id) and never get rewritten. Identity lives in two structures:\n- edges: (id_a, id_b, evidence_type, observed_at) — raw observations: same login, same device, probabilistic score.\n- mapping: (source_id, canonical_id, valid_from, valid_to, mapping_version) — the resolved, versioned answer.\nDeterministic edges (login events) merge confidently; probabilistic edges carry a score and a threshold, and stay out of billing-grade metrics. Merges create a new mapping version; as-was reporting pins the old version, as-is uses the latest — last quarter's published numbers do not move unless someone explicitly restates with the new version. Splits (shared device, two people) are why edges keep evidence and timestamps: removing an edge and re-resolving must be possible. Deletion (privacy): delete edges and mapping rows for the person, and facts keyed to their ids per policy — canonical ids must not become a backdoor copy.","tags":["top-tier-set","netflix-airbnb-bar","identity","scd2","privacy"],"title":"Identity resolution: one user, many ids, over time","topic":"Dimensional","track":"Modeling"},{"anchor":"Concept","checks":["Assignment, exposure, outcome as separate grains","Intention-to-treat primary; exposure-conditioning bias named","Randomization unit = analysis unit","SRM check and pre-period covariates included"],"context":"A/B tests with user-level assignment, exposure logging, and outcome events (watch time, purchases). Sample shape, not real company data.","followUp":"A user exposed on two devices in different variants — data bug or design answer?","hint":"Separate assignment fact (user, experiment, variant, assigned_at) from exposure events and outcome events; join outcomes in a window after assignment. Analyzing only exposed users breaks randomization; the primary read is intention-to-treat over assigned users.","id":"model-tt-experiment-grain","level":3,"minutes":30,"prompt":"Timed, 30 min. Design the tables so analysis is not silently biased: assignment vs exposure (intention-to-treat vs per-protocol), the analysis unit vs randomization unit, pre-period covariates for variance reduction, and sample-ratio mismatch checks. Follow-up: a user exposed on two devices in different variants — data bug or design answer?","script":null,"scriptKind":"composed","solution":"Tables:\n- assignment: one row per (experiment, randomization unit) with variant and assigned_at. Immutable once written.\n- exposure: event-grain (unit, experiment, exposed_at, surface) — when they actually saw the treatment.\n- outcomes: existing event facts, joined on unit and a post-assignment window [assigned_at, assigned_at + N days).\nPrimary analysis is intention-to-treat: all assigned units, whether exposed or not. Conditioning on exposure (a post-treatment variable) breaks randomization and biases the read; per-protocol is a secondary, labeled analysis. Analysis unit must match randomization unit (user-level assignment, user-level aggregates) or standard errors lie. Pre-period covariates (prior watch time) stored per unit for CUPED-style variance reduction. SRM check: assigned counts per variant vs expected ratio, alerting before anyone reads results. Cross-device variant conflicts are resolved by assignment being keyed to the account, with device exposures attributed to it — and counted as a data-quality metric.","tags":["top-tier-set","netflix-airbnb-bar","experimentation","metrics"],"title":"Experimentation fact grain: assignment, exposure, outcome","topic":"Dimensional","track":"Modeling"}],"generator":{"followUps":["What if the attribute changes over time? — SCD2 with surrogate keys and effective dating, or an explicit decision that history doesn't matter (Type 1) with the cost stated.","How do you stop fan-out? — grain checks as a validation gate; pre-aggregate to the fact grain before joining anything finer.","Who consumes this and how? — analyst marts versus application serving changes star-versus-OBT and how much denormalization you defend."],"topicTalk":{"Modeling:Architecture":"Layering is about contract per layer: raw landed as-is, conformed and typed, then business-ready marts — and layers exist inside every environment; bronze is not dev and gold is not prod.","Modeling:Dimensional":"Dimensional modeling narration: grain first, additive measures only (store numerator and denominator, never a precomputed average), attributes in dimensions, surrogate keys so history and multiple sources don't collide."},"trackOpen":["First sentence: the grain. One row per what. Everything else — keys, measures, history — is downstream of that.","Let me declare the grain and what questions this model has to answer, then the structure follows.","Modeling answers live or die on grain and history, so I'll start there before naming any tables."]},"track":"Modeling"}
+{
+ "exercises": [
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Grain stated before columns",
+    "Additive vs non-additive handled",
+    "Degenerate dimension recognized"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Grain first, everything follows. Additive measures sum across all dimensions; ratios/averages do not — store numerator and denominator. Attributes belong in dimensions.",
+   "id": "model-fact-grain",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Design a client-delivery fact table. First sentence out of your mouth: the grain — one row per what? Then keys, measures (additive vs not), and what you refuse to put in the fact and why.",
+   "script": {
+    "close": "Grain first, additive measures only, attributes in dimensions — and then the validation counts can actually prove the table is what the grain sentence promised.",
+    "open": "The first sentence out of my mouth on any fact table is the grain, because everything else — keys, measures, what's allowed in the table — is downstream of it. For a client-delivery fact: one row per delivery event. One client, one file, one delivery timestamp. If I can't say that sentence cleanly, I don't understand the table yet.",
+    "talk": [
+     "Keys follow from the grain: client_key and date_key out to dimensions, and delivery_id as a degenerate dimension — an identifier that lives in the fact because there's no dimension table worth building for it. Measures have to be additive at this grain: row_count and amount_total sum correctly across clients, days, anything. The trap is precomputed averages or ratios — they don't sum, so I store the numerator and denominator and divide at query time.",
+     "What I refuse to put in the fact: descriptive attributes. Client name and segment belong in dim_client, once, where they can be corrected and historized. The moment attributes live in the fact, every correction is a fact-table update and every definition can drift. And grain discipline is also a validation concern — in the DAG Factory work, grain fan-out checks were a gate precisely because a join that breaks grain inflates every measure."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "Grain: one row per delivery event (client, file, delivery timestamp). Keys: client_key, date_key, delivery_id (degenerate). Measures: row_count, amount_total (additive); store sum + count, never a precomputed average. Not in fact: client name/segment -> dim_client.",
+   "tags": [
+    "dimensional",
+    "grain",
+    "your-work"
+   ],
+   "title": "Declare the grain of a fact table",
+   "topic": "Dimensional",
+   "track": "Modeling",
+   "highLevel": [
+    "“First sentence on any fact table is the grain — for a client-delivery fact, one row per delivery event: one client, one file, one timestamp. Keys follow: client and date dimensions, delivery_id degenerate in the fact. Measures must be additive at that grain — row counts and amounts sum; ratios don't, so store numerator and denominator and divide at query time. Attributes live in dimensions, not the fact. And grain fan-out checks as a gate, because a multiplying join inflates every measure.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — grain first",
+     "paragraphs": [
+      "“The first sentence out of my mouth on any fact table is the grain, because everything else — keys, measures, what's allowed in the table — is downstream of it. For a client-delivery fact: one row per delivery event. One client, one file, one delivery timestamp. If I can't say that sentence cleanly, I don't understand the table yet, and no amount of clever SQL downstream will fix that.”"
+     ]
+    },
+    {
+     "heading": "Keys follow from the grain",
+     "paragraphs": [
+      "“Keys follow from the grain sentence. Client_key and date_key go out to dimensions, where client attributes and calendar attributes live once. Delivery_id stays in the fact as a degenerate dimension — an identifier with no dimension table worth building for it; it exists so a single delivery can be traced and so the grain can be validated, rows versus distinct delivery_ids. That validation isn't theoretical: in the DAG Factory work, grain fan-out checks were a pre-delivery gate precisely because a join that breaks grain inflates every measure while totals still look plausible.”",
+      "“Surrogate keys versus natural keys is a real decision, not a ritual: surrogates insulate the fact from source-system key changes and make slowly changing dimensions possible, at the cost of joins to resolve them. I'd state which way I went and why, in terms of whether the source keys are stable and whether history matters.”"
+     ]
+    },
+    {
+     "heading": "Measures: additive or it doesn't go in",
+     "paragraphs": [
+      "“Measures have to be additive at this grain: row_count and amount_total sum correctly across clients, days, anything you group by. The trap is precomputed averages and ratios — they don't sum, and averaging averages is how dashboards quietly lie. So I store the numerator and the denominator and divide at query time. Semi-additive measures like balances, which sum across clients but not across time, get named as such so nobody sums them across days.”",
+      "“What I refuse to put in the fact: descriptive attributes. Client name and segment belong in dim_client, once, where they can be corrected and historized. The moment attributes live in the fact, every correction is a fact-table update, storage bloats with repeated strings, and definitions can drift between the fact copy and the dimension copy. Facts hold keys and measures; dimensions hold the words.”"
+     ]
+    },
+    {
+     "heading": "History and close",
+     "paragraphs": [
+      "“History is the last decision to state explicitly: if client segment changes, does last quarter's delivery report under the old segment or the new one? Type 1 overwrites and rewrites history; Type 2 versions the dimension with effective dates and preserves it. Either can be right; what's wrong is not deciding and discovering the answer from a confused stakeholder.”",
+      "“Grain first, additive measures only, attributes in dimensions, history decided on purpose — and then the validation counts can actually prove the table is what the grain sentence promised.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Grain first, then keys, then additive measures",
+     "lang": "SQL · dimensional model",
+     "code": "-- Grain sentence: ONE ROW PER DELIVERY EVENT\n-- (one client, one file, one delivery timestamp).\ncreate table fact_delivery (\n    delivery_id   string,        -- degenerate dimension:\n                                 -- id with no dim table worth building\n    client_key    int,           -- -> dim_client\n    date_key      int,           -- -> dim_date\n    row_count     number(18,0),  -- additive: sums across\n    amount_total  number(18,2)   -- clients, days, anything\n);\n-- No client_name / segment here: attributes live in\n-- dim_client, once, where they can be corrected and\n-- historized. No precomputed averages: store numerator\n-- and denominator, divide at query time.",
+     "explain": [
+      "Say the grain sentence first; keys and measures are downstream of it. If you can't say the sentence cleanly, you don't understand the table yet.",
+      "Additive measures only. Ratios don't sum, so they don't get stored — numerator and denominator do.",
+      "Grain discipline is also a validation concern: the fan-out gate (rows vs distinct grain keys) exists because a join that breaks grain inflates every measure."
+     ]
+    },
+    {
+     "title": "Grain check: fan-out inflates every amount downstream",
+     "lang": "SQL · validation gate",
+     "code": "-- If rows > distinct grain keys, a join multiplied rows\n-- and every sum downstream is inflated.\nselect\n    count(*)                        as rows_out,\n    count(distinct transaction_id)  as grain_keys\nfrom transformed_delivery;\n-- gate: rows_out must equal grain_keys at this grain",
+     "explain": [
+      "Fan-out is the silent killer in delivery pipelines: totals still look plausible, just bigger. Rows vs distinct keys catches it in one query.",
+      "This plus stage counts plus amount reconciliation is the full gate set — name all three when they ask what 'validation' concretely means."
+     ]
+    }
+   ]
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Surrogate key per version",
+    "Date-range join or load-time resolution",
+    "Type 1/3 tradeoffs named"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Surrogate key per version, effective_from/effective_to, is_current flag. Fact stores the surrogate key of the version active at claim time — or join on provider_id + date between. Type 1 overwrites history.",
+   "id": "model-scd2",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Providers move regions and history must report claims under the region at the time of the claim. Design dim_provider and the join that gets historical reporting right. What do Type 1 and Type 3 give up?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "dim_provider(provider_key PK, provider_id, provider_name, region, effective_from, effective_to, is_current)\nFact carries provider_key resolved at load time by provider_id AND encounter_date BETWEEN effective_from AND effective_to.\nType 1: overwrite, history lost. Type 3: previous value only.",
+   "tags": [
+    "scd",
+    "dimensional"
+   ],
+   "title": "SCD Type 2: provider changes region",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both sides argued fairly",
+    "Columnar storage changes the old calculus",
+    "Decision tied to a stated workload"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "OBT: no joins, fast scans on columnar engines, but duplicated attributes, painful attribute updates, unclear grain. Star: conformed dimensions, single source per attribute, joins are cheap on modern warehouses.",
+   "id": "model-star-vs-obt",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Argue both sides, then decide for a stated case: analyst-facing warehouse on Snowflake, wide event data, mostly dashboard queries. When does one-big-table win and what does it cost in governance and update pain?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "OBT wins: read-heavy, denormalized, columnar pruning makes wide tables fine; nested STRUCT/ARRAY keep sub-entities. Costs: attribute updates touch every row, definitions drift, grain ambiguity, storage duplication. Star wins: conformed dims, governed metrics, history (SCD). Decide from query pattern + update pattern, not dogma.",
+   "tags": [
+    "dimensional",
+    "obt",
+    "top-tier"
+   ],
+   "title": "Star schema vs one big table",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Three constructs correct",
+    "Insert-only + audit motivation",
+    "Concept vs experience boundary stated"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Hub = business key, Link = relationship, Satellite = descriptive attributes with history. Built for audit + insert-only loading; costs join complexity, usually needs a dimensional layer on top for analysts.",
+   "id": "model-data-vault",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Explain Data Vault's three constructs and the problem it solves (auditability, parallel loading, changing sources). Be clear this is concept knowledge for you, not claimed experience — then say where you would and would not use it.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Hub: business key + load metadata (insert-only). Link: relationship between hubs. Satellite: attributes + effective dating, attached to hub/link. Strengths: full audit trail, parallel/incremental loads, resilient to source change. Costs: many joins; publish star schema / marts on top.",
+   "tags": [
+    "data-vault",
+    "top-tier"
+   ],
+   "title": "Data Vault: hubs, links, satellites",
+   "topic": "Data Vault",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Layer definitions crisp",
+    "Layers-vs-environments correction made unprompted",
+    "Claims match record exactly ('Medallion-style')"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "On record: layers exist in each environment — bronze is not dev, silver is not test, gold is not prod. Bronze/silver staging in Databricks (QA as CI/CD), gold in Snowflake. Say 'Medallion-style', claim no Unity Catalog governance.",
+   "id": "model-medallion",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Explain bronze/silver/gold as you actually built it, and correct the common misconception. Where did staging, QA, and serving live in your setup?",
+   "script": {
+    "close": "So: bronze raw, silver conformed, gold served; layers inside every environment, not instead of environments; Databricks for bronze/silver, Snowflake for gold in our case.",
+    "open": "I'll explain this the way we actually built it, and correct the misconception I hear most. We ran a Medallion-style architecture — I say 'Medallion-style' deliberately, because that's the accurate claim. Bronze is raw landed data, as-is. Silver is cleaned, conformed, typed — staging and intermediate logic. Gold is business-ready marts for consumption.",
+    "talk": [
+     "The misconception: bronze is not dev, silver is not test, gold is not prod. Layers are not environments. Each environment — dev, test, prod — contains its own bronze, silver, and gold. If you conflate them, you end up thinking 'promoting to gold' means 'promoting to production', and your whole deployment story gets confused.",
+     "In our build specifically: bronze and silver staging lived in Databricks, with QA handled as CI/CD, and gold lived in Snowflake where the marts and dynamic tables served consumers. The claims pipeline is a clean example — raw VARIANT payloads land in bronze, staging extracts them once into typed silver columns, and that extract-once step is what took the key query from sixty minutes to fifteen at 250 GB a day. Gold is where analysts and deliveries read from.",
+     "And I'd be careful about governance claims: I'm describing the layering and where it ran, not claiming a Unity Catalog governance setup I didn't build. Interviewers at good companies notice the difference between describing your system and reciting a vendor diagram."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "Bronze: raw landed data, as-is. Silver: cleaned, conformed, typed (staging/intermediate). Gold: business-ready marts for consumption. Layers != environments: dev/test/prod each contain the layers. Your build: bronze/silver in Databricks, gold in Snowflake.",
+   "tags": [
+    "medallion",
+    "your-work"
+   ],
+   "title": "Medallion: layers are not environments",
+   "topic": "Architecture",
+   "track": "Modeling",
+   "highLevel": [
+    "“Medallion-style, deliberately: bronze raw landed as-is, silver cleaned, conformed, typed, gold business-ready marts. The misconception to correct: bronze is not dev and gold is not prod — layers are not environments; dev, test, and prod each contain all three layers. Our build: bronze and silver in Databricks, gold in Snowflake. Claims is the clean example — VARIANT lands raw, staging extracts typed silver columns, sixty minutes to fifteen, gold is where consumers read. I describe the layering, not governance tooling I didn't run.”"
+   ],
+   "longSections": [
+    {
+     "heading": "Open — the accurate claim",
+     "paragraphs": [
+      "“I'll explain this the way we actually built it, and correct the misconception I hear most. We ran a Medallion-style architecture — I say 'Medallion-style' deliberately, because that's the accurate claim. Bronze is raw landed data, as-is. Silver is cleaned, conformed, typed — staging and intermediate logic. Gold is business-ready marts for consumption. Three layers, each with a job, and the jobs are about data refinement, not about deployment.”"
+     ]
+    },
+    {
+     "heading": "The misconception: layers are not environments",
+     "paragraphs": [
+      "“The misconception: bronze is not dev, silver is not test, gold is not prod. Layers are not environments. Each environment — dev, test, prod — contains its own bronze, silver, and gold. If you conflate them, you end up thinking 'promoting to gold' means 'promoting to production', and your whole deployment story gets confused: code promotion and data refinement are different axes, and a change moves along both independently. A new staging model gets tested in dev's silver before it ever touches prod's silver; the layer tells you how refined the data is, the environment tells you whose data it is.”"
+     ]
+    },
+    {
+     "heading": "Our build, concretely",
+     "paragraphs": [
+      "“In our build specifically: bronze and silver staging lived in Databricks, with QA handled as CI/CD, and gold lived in Snowflake where the marts and dynamic tables served consumers. The claims pipeline is a clean example of the flow. Raw VARIANT payloads land in bronze, exactly as sent. Staging extracts them once into typed silver columns — claim_id, encounter_id, encounter_date, provider_id, patient_id, status — and that extract-once step is what took the key query from sixty minutes to fifteen at 250 GB a day, because downstream stopped re-parsing JSON per query. Gold is where analysts and deliveries read from, modeled for their questions.”",
+      "“The layer boundaries are also where the checks live. Bronze-to-silver is where not_null and unique tests guard the extraction, because a missing JSON field extracts as NULL instead of erroring. Silver-to-gold is where reconciliation proves the marts tie back to staging. Each boundary checks what it's positioned to know.”"
+     ]
+    },
+    {
+     "heading": "Honesty about governance, and close",
+     "paragraphs": [
+      "“And I'd be careful about governance claims: I'm describing the layering and where it ran, not claiming a Unity Catalog governance setup I didn't build. Interviewers at good companies notice the difference between describing your system and reciting a vendor diagram, and precision about what you did is worth more than breadth about what the platform offers.”",
+      "“So: bronze raw, silver conformed, gold served; layers inside every environment, not instead of environments; Databricks for bronze and silver, Snowflake for gold in our case — and 'Medallion-style' said on purpose.”"
+     ]
+    }
+   ],
+   "tech": [
+    {
+     "title": "Layers are not environments — the actual layout",
+     "lang": "Architecture · Databricks + Snowflake",
+     "code": "                 dev        test        prod\n              +----------+----------+----------+\n  bronze      | raw      | raw      | raw      |  landed as-is\n              +----------+----------+----------+\n  silver      | cleaned, | cleaned, | cleaned, |  conformed, typed\n              | typed    | typed    | typed    |\n              +----------+----------+----------+\n  gold        | marts    | marts    | marts    |  business-ready\n              +----------+----------+----------+\n\n  Our build: bronze + silver staging in Databricks\n  (QA as CI/CD), gold marts + dynamic tables in\n  Snowflake. \"Medallion-style\" is the accurate claim.\n  Bronze != dev. Silver != test. Gold != prod.",
+     "explain": [
+      "Each environment contains its own bronze, silver, and gold. Conflating layers with environments makes 'promoting to gold' sound like 'promoting to production' and confuses the whole deployment story.",
+      "Claims example: raw VARIANT payloads land in bronze; staging extracts once into typed silver columns — that's the 60 → 15 minute change; gold is where analysts and deliveries read.",
+      "Don't claim governance you didn't build: describe the layering and where it ran, not a vendor diagram."
+     ]
+    },
+    {
+     "title": "What lands: nested JSON in one VARIANT column",
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
+     "explain": [
+      "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
+      "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
+     ]
+    },
+    {
+     "title": "Before vs after: parse per query → extract once in staging",
+     "lang": "Snowflake SQL · dbt staging",
+     "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
+     "explain": [
+      "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
+      "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
+      "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
+      "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
+     ]
+    }
+   ]
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Grain drives the choice",
+    "Fan-out risk named",
+    "Query pattern decides, not habit"
+   ],
+   "context": "RAW_CLAIMS(payload VARIANT), e.g. { \"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": { \"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": { \"id\": \"PROV-789\" }, \"patient\": { \"id\": \"PAT-012\" } }, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ] }",
+   "followUp": null,
+   "hint": "Keep nested for document-style access; child table (one row per service) for service-level analysis; exploding into the claim fact changes grain and double-counts claim measures.",
+   "id": "model-nested-struct",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Services arrive as an array inside each claim. Model options: keep nested, flatten to a child table, or explode into the fact. Decide based on query patterns and grain, and name the fan-out risk.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Nested: fidelity, no join, awkward aggregation. Child table claim_services(claim_id, code, amount): clean grain, join when needed, pre-aggregate before joining back to claim grain. Explode into fact: only if grain becomes per-service and claim measures are handled (allocated or dropped).",
+   "tags": [
+    "nested",
+    "grain"
+   ],
+   "title": "Nested STRUCT/ARRAY vs flattening",
+   "topic": "Semi-structured",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "SCD version argument",
+    "Multi-source collision argument",
+    "Hash key tradeoff (collision risk, width)"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Source keys collide across systems, change meaning, and cannot distinguish SCD versions. Surrogates insulate the warehouse. Hash keys are computable anywhere without a lookup — parallel loads, Data Vault style.",
+   "id": "model-keys",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Why do warehouses mint surrogate keys when the source already has IDs? Cover SCD versions, multiple source systems, and what hash keys buy in parallel loading.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Surrogate key: warehouse-owned, stable, one per dimension version (SCD2 needs several rows per natural key). Natural key kept as an attribute for traceability. Hash key: deterministic from business key -> no central sequence/lookup, parallel loading, idempotent inserts.",
+   "tags": [
+    "keys",
+    "dimensional"
+   ],
+   "title": "Natural keys, surrogate keys, hash keys",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Definition includes date basis + status + precision",
+    "Single governed home for the metric",
+    "Reconciliation check closes the loop"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "A governed metric in the semantic/mart layer, defined once: paid status only, encounter_date basis, DECIMAL precision. Your DECIMAL vs FLOAT mismatch is exhibit A for why precision is part of the definition.",
+   "id": "model-metric-definition",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Finance and product both report 'paid amount' and disagree. Design the fix: where the definition lives, what it must specify (statuses, date basis, refunds/denials, precision), and how you stop dashboard-level redefinition.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Define once in the mart/semantic layer: paid_amount = SUM(amount) WHERE status='paid', by encounter_date, DECIMAL(12,2) end to end. Dashboards consume the metric; they do not re-derive it. Reconciliation test: mart total vs source total, daily.",
+   "tags": [
+    "metrics",
+    "governance"
+   ],
+   "title": "One metric, one definition",
+   "topic": "Semantic layer",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Type per attribute with reason",
+    "Type 6 = 1+2+3 hybrid understood",
+    "As-was vs as-is reporting distinguished"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Type 0: never change. Type 1: overwrite (typo fixes). Type 2: new row per version (history). Type 6: Type 2 rows plus current value carried on all rows (as-was + as-is). Type 3: previous value column only.",
+   "id": "model-scd-types",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Provider attributes: legal name (never changes), display name (correct typos only), region (history matters), current region also needed on every historical row for 'as-is' reporting. Assign an SCD type to each and justify.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Legal name: Type 0 (retain original). Display name typo: Type 1 (overwrite, no history). Region history: Type 2 (versioned rows, effective dates). Region as-is + as-was: Type 6 (Type 2 + current_region updated on all versions). Type 3: current + previous only; rarely enough.",
+   "tags": [
+    "scd",
+    "dimensional"
+   ],
+   "title": "SCD types 0/1/2/3/6 compared",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Weighting preserves totals",
+    "Fan-out without weights named",
+    "Allocation assumption disclosed"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Bridge: claim_key, diagnosis_key, weight (1/n). Amount × weight allocates across diagnoses and sums back to the total. Unweighted bridge double-counts sums; weighting is an allocation assumption to disclose.",
+   "id": "model-bridge-table",
+   "level": 3,
+   "minutes": 11,
+   "prompt": "A claim can have multiple diagnosis codes; analysts report claim amount by diagnosis without double-counting the total. Design the bridge with weighting factors and explain the allocation tradeoff.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "fact_claim(claim_key, amount, ...) bridge_claim_diagnosis(claim_key, diagnosis_key, weight) dim_diagnosis(diagnosis_key, code, description) Report: SUM(amount * weight) by diagnosis; weights per claim sum to 1, total preserved. Disclose: equal allocation is an assumption.",
+   "tags": [
+    "dimensional",
+    "bridge",
+    "top-tier"
+   ],
+   "title": "Bridge tables: many-to-many in a star",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Facts never blocked by dimension lag",
+    "Surrogate key stability on backfill",
+    "Inferred-member monitoring"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Insert a placeholder dimension row (natural key, attributes unknown, flag inferred) so facts load on time; when the real record arrives, update the placeholder in place (same surrogate key) — facts need no reload.",
+   "id": "model-late-arriving-dim",
+   "level": 3,
+   "minutes": 11,
+   "prompt": "Claims arrive for a provider_id not yet in dim_provider. Options: reject, hold, or inferred member row. Design the inferred-member flow including what happens when the real provider record lands.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Fact load hits unknown provider_id: insert dim row (provider_id, name='Unknown', inferred_flag=true), mint surrogate key, load fact. Provider master arrives later: update that row's attributes, clear flag. Surrogate key unchanged, so loaded facts stay correct. Monitor inferred count/age; stale placeholders signal a broken dimension feed.",
+   "tags": [
+    "dimensional",
+    "late-arriving",
+    "top-tier"
+   ],
+   "title": "Late-arriving dimensions and inferred members",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Drill-across failure explained",
+    "Single shared dimension definition",
+    "Bus matrix purpose"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Non-conformed dims: drill-across queries disagree (different keys, definitions, SCD handling). Conformed: one shared dimension, same keys/attributes everywhere. Bus matrix: facts × dimensions grid showing sharing.",
+   "id": "model-conformed-dims",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Claims fact and payments fact both slice by provider and date, but each team built its own provider dimension. What breaks, what is a conformed dimension, and how does a bus matrix plan it?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Problem: same provider, different keys/definitions per fact -> cross-fact reports cannot reconcile. Conformed dimension: single governed dim_provider and dim_date used by every fact. Bus matrix: rows = business processes/facts, columns = dimensions; marks show conformance plan.",
+   "tags": [
+    "dimensional",
+    "conformed"
+   ],
+   "title": "Conformed dimensions and the bus matrix",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Row existence as information",
+    "Anti-join coverage query",
+    "Grain stated (per day/provider/plan)"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Factless fact: keys only, one row per event/coverage combination. Answers coverage questions (who was eligible but never claimed = anti-join against claims fact). Count of rows is the measure.",
+   "id": "model-factless-fact",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Model 'which providers were in-network for which plans on which dates' and 'student attendance' — events/coverage with no numeric measure. Why a fact table at all, and what queries does it answer?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "fact_coverage(date_key, provider_key, plan_key) -- no measures; row existence is the fact. Eligible-but-no-claims: coverage LEFT JOIN claims fact on provider/date, keep unmatched. Also: attendance, promotions applied, assignments.",
+   "tags": [
+    "dimensional",
+    "factless"
+   ],
+   "title": "Factless fact tables: coverage and events",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Milestone date keys + lag measures",
+    "Update-in-place tradeoff",
+    "Unknown/not-yet date handling"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Accumulating snapshot: one row per claim, a date key per milestone, updated as it progresses; lags are columns. Transaction fact: one row per event, append-only, lifecycle queries need pivoting/self-joins.",
+   "id": "model-accumulating-snapshot",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Model claim lifecycle: submitted → reviewed → adjudicated → paid, with lag days between stages. Compare accumulating snapshot vs one row per event (transaction fact).",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "fact_claim_lifecycle(claim_key, submitted_date_key, reviewed_date_key, adjudicated_date_key, paid_date_key, days_submit_to_review, days_review_to_pay, amount) Row updated at each milestone (unknown-date key until reached). Funnel/lag queries are trivial. Tradeoff: updates vs append-only event fact.",
+   "tags": [
+    "dimensional",
+    "snapshot",
+    "top-tier"
+   ],
+   "title": "Accumulating snapshot: pipeline funnel fact",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Semi-additive handled in BI layer",
+    "Point-in-time query motivation",
+    "Snapshot vs transaction fact roles"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Snapshot: one row per account per day with balance. Semi-additive: sums across accounts, never across time (average or last value instead). Summing daily balances over a month fabricates a meaningless number.",
+   "id": "model-periodic-snapshot",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Daily account balances / inventory levels: why a periodic snapshot fact, why balances are semi-additive, and what goes wrong summing balance across dates in a dashboard.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "fact_daily_balance(date_key, account_key, balance) Semi-additive: SUM across accounts OK; across dates use AVG or period-end value. Transaction fact alone cannot answer 'balance on March 3' without summing all history. Snapshot grain makes point-in-time trivial.",
+   "tags": [
+    "dimensional",
+    "snapshot",
+    "semi-additive"
+   ],
+   "title": "Periodic snapshot: balances and inventory",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Classification correct",
+    "Numerator/denominator pattern",
+    "Distinct-count rollup trap"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Additive: amount. Semi: balance (not across time). Non-additive: rates/ratios/distinct counts — store numerator+denominator, or compute distinct at query grain from atomic data; never sum precomputed rates or distincts.",
+   "id": "model-additive-measures",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Classify: claim amount, account balance, denial rate, distinct patients, unit price. For each non-additive one, what do you store instead so rollups stay correct?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Amount: additive everywhere. Balance: semi-additive (not across time). Denial rate: store denied + total; divide at query. Distinct patients: non-additive across providers; compute from atomic rows or HLL sketches. Unit price: store amount + quantity.",
+   "tags": [
+    "dimensional",
+    "measures"
+   ],
+   "title": "Additive, semi-additive, non-additive measures",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Degenerate dimension recognized",
+    "Junk dimension purpose",
+    "Columnar-era tradeoff argued"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "claim_id: degenerate dimension (key in fact, no dim table). Status/flags: junk dimension combining low-cardinality indicators into one small dim, or fact attributes in modern columnar practice — argue the tradeoff.",
+   "id": "model-junk-degenerate",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Where do claim_id, status, and a handful of low-cardinality flags (is_emergency, submission_channel, priority) belong in the star? Degenerate dimension vs junk dimension vs fact columns.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "claim_id: degenerate dimension in the fact (drill-through key, no attributes to store). Status + flags: junk dimension (one row per flag combination) keeps fact narrow; or low-cardinality columns in fact on columnar engines. Either way: not five separate tiny dimensions.",
+   "tags": [
+    "dimensional",
+    "junk-dimension"
+   ],
+   "title": "Degenerate and junk dimensions",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Flattened fixed hierarchy",
+    "Ragged handling options",
+    "No recursion in reporting layer"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Fixed hierarchy: flattened columns in the dimension (city, state, region...) — simple rollups. Ragged: parent-child bridge or level columns with repeated values; BI tools assume fixed levels, so flatten with placeholders.",
+   "id": "model-hierarchies",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Geography rolls city → state → region → country; org charts are ragged (varying depth). How do you model each in a dimension, and what breaks with ragged hierarchies in BI tools?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Fixed: dim_geography(city, state, region, country) flattened; rollup = GROUP BY any level. Ragged org: bridge table (ancestor, descendant, depth) or level_1..level_n with node repeated down to leaf level. Recursive queries at report time: avoid.",
+   "tags": [
+    "dimensional",
+    "hierarchy"
+   ],
+   "title": "Hierarchies: fixed, ragged, flattened",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Grain coarsening explicit",
+    "Incremental refresh by partition",
+    "Non-additive fallback rule"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Aggregate at a coarser grain with additive measures; refresh incrementally by month partition. Aggregate awareness: BI rewrites queries whose grain is covered. Distinct counts/percentiles and finer grain fall back to atomic.",
+   "id": "model-aggregate-tables",
+   "level": 3,
+   "minutes": 11,
+   "prompt": "Dashboards over atomic claims are slow. Design an aggregate table (provider × month), its refresh strategy, and how the BI layer knows when it can use it. What queries must fall back to atomic?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "agg_provider_month(provider_key, month_key, claim_count, paid_amount, denied_count) Refresh: rebuild/merge affected months only. BI aggregate awareness routes covered queries here. Fallback to atomic: patient-level, distinct counts, percentiles, any dimension not in the aggregate.",
+   "tags": [
+    "dimensional",
+    "aggregation",
+    "top-tier"
+   ],
+   "title": "Aggregate tables and drill-across",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Each normal form applied to the example",
+    "Transitive dependency identified",
+    "Denormalization as deliberate tradeoff"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "1NF: atomic values, no repeating groups. 2NF: non-key attributes depend on whole key. 3NF: no transitive dependencies (region depends on provider, not claim). Warehouse: star denormalizes dimensions for query simplicity/scan speed; integrity enforced at load.",
+   "id": "model-normalization",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Take a messy claims spreadsheet (repeating service columns, provider name+region on every row) through 1NF, 2NF, 3NF. Then argue why the warehouse deliberately denormalizes back for analytics.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "1NF: services become rows (child table), atomic cells. 2NF: attributes depend on the full key. 3NF: provider_name/region move to providers table (transitive dependency removed). Warehouse reverses deliberately: star schema trades update integrity (batch-loaded, controlled) for simple fast analytical queries.",
+   "tags": [
+    "normalization",
+    "fundamentals"
+   ],
+   "title": "Normalization: 1NF to 3NF, and when to stop",
+   "topic": "Fundamentals",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Cardinalities correct per pair",
+    "M:N resolved physically",
+    "Optionality → nullability + join type"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Patient 1—N claims; claim N—1 provider; claim M—N diagnosis via bridge/junction. Optional relationship: nullable FK and LEFT JOIN reporting; mandatory: NOT NULL FK enforced at load.",
+   "id": "model-cardinality",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Model patients, claims, providers, services with cardinalities. Where do many-to-many relationships appear, how are they resolved physically, and what does optionality (zero-or-one vs exactly-one) imply for foreign keys and joins?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "patients 1-N claims; providers 1-N claims; claims 1-N claim_services; claims M-N diagnoses resolved by bridge/junction table with its own key. Optional (0..1): nullable FK, LEFT JOIN in reports. Mandatory (1): NOT NULL + relationship test.",
+   "tags": [
+    "er-modeling",
+    "cardinality"
+   ],
+   "title": "Cardinality and relationship modeling",
+   "topic": "Fundamentals",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "History loss in state tables",
+    "Derived state from immutable log",
+    "CDC as capture mechanism"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "State table overwrites history. Event log appends every change (immutable, replayable); current state is a derived view. CDC from source DB captures changes without app cooperation. Land events raw; derive state in silver/gold.",
+   "id": "model-event-vs-state",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Claims table stores current status only; audit asks 'what was the status on March 1 and who changed it?' Compare state tables, event log + derived state, and CDC-captured history. What do you land in bronze?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "State-only: history destroyed on update. Event log: append-only changes with timestamps/actor; current state = latest event per claim (derived). CDC: log-based capture when app cannot emit events. Bronze lands events/CDC raw and immutable; state tables are rebuildable derivations.",
+   "tags": [
+    "event-modeling",
+    "cdc",
+    "top-tier"
+   ],
+   "title": "Events vs state: immutable log modeling",
+   "topic": "Architecture",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Facts keep observed ids; canonicalization via versioned mapping",
+    "As-was vs as-is reporting both supported",
+    "Deterministic vs probabilistic evidence separated",
+    "Merge/split/deletion paths all addressed"
+   ],
+   "context": "Anonymous device ids, account ids, household ids; users log in, log out, share devices. Sample shape, not real company data.",
+   "followUp": "Two accounts merge — what happens to last quarter's reported numbers?",
+   "hint": "Identity graph edges (id_a, id_b, evidence, valid_from) plus a versioned mapping table (source_id -> canonical_id, effective dating). Facts keep the source id they arrived with; canonicalization happens at query/model time against a mapping version, so merges do not rewrite facts.",
+   "id": "model-tt-identity-resolution",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Model identity so metrics can be computed as-was (what we knew then) and as-is (best current mapping), without rewriting history on every merge. Deterministic vs probabilistic matching, merge/split handling, and the privacy deletion path. Follow-up: two accounts merge — what happens to last quarter's reported numbers?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Facts store the id as observed (device_id / account_id) and never get rewritten. Identity lives in two structures:\n- edges: (id_a, id_b, evidence_type, observed_at) — raw observations: same login, same device, probabilistic score.\n- mapping: (source_id, canonical_id, valid_from, valid_to, mapping_version) — the resolved, versioned answer.\nDeterministic edges (login events) merge confidently; probabilistic edges carry a score and a threshold, and stay out of billing-grade metrics. Merges create a new mapping version; as-was reporting pins the old version, as-is uses the latest — last quarter's published numbers do not move unless someone explicitly restates with the new version. Splits (shared device, two people) are why edges keep evidence and timestamps: removing an edge and re-resolving must be possible. Deletion (privacy): delete edges and mapping rows for the person, and facts keyed to their ids per policy — canonical ids must not become a backdoor copy.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "identity",
+    "scd2",
+    "privacy"
+   ],
+   "title": "Identity resolution: one user, many ids, over time",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Assignment, exposure, outcome as separate grains",
+    "Intention-to-treat primary; exposure-conditioning bias named",
+    "Randomization unit = analysis unit",
+    "SRM check and pre-period covariates included"
+   ],
+   "context": "A/B tests with user-level assignment, exposure logging, and outcome events (watch time, purchases). Sample shape, not real company data.",
+   "followUp": "A user exposed on two devices in different variants — data bug or design answer?",
+   "hint": "Separate assignment fact (user, experiment, variant, assigned_at) from exposure events and outcome events; join outcomes in a window after assignment. Analyzing only exposed users breaks randomization; the primary read is intention-to-treat over assigned users.",
+   "id": "model-tt-experiment-grain",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Design the tables so analysis is not silently biased: assignment vs exposure (intention-to-treat vs per-protocol), the analysis unit vs randomization unit, pre-period covariates for variance reduction, and sample-ratio mismatch checks. Follow-up: a user exposed on two devices in different variants — data bug or design answer?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Tables:\n- assignment: one row per (experiment, randomization unit) with variant and assigned_at. Immutable once written.\n- exposure: event-grain (unit, experiment, exposed_at, surface) — when they actually saw the treatment.\n- outcomes: existing event facts, joined on unit and a post-assignment window [assigned_at, assigned_at + N days).\nPrimary analysis is intention-to-treat: all assigned units, whether exposed or not. Conditioning on exposure (a post-treatment variable) breaks randomization and biases the read; per-protocol is a secondary, labeled analysis. Analysis unit must match randomization unit (user-level assignment, user-level aggregates) or standard errors lie. Pre-period covariates (prior watch time) stored per unit for CUPED-style variance reduction. SRM check: assigned counts per variant vs expected ratio, alerting before anyone reads results. Cross-device variant conflicts are resolved by assignment being keyed to the account, with device exposures attributed to it — and counted as a data-quality metric.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "experimentation",
+    "metrics"
+   ],
+   "title": "Experimentation fact grain: assignment, exposure, outcome",
+   "topic": "Dimensional",
+   "track": "Modeling"
+  }
+ ],
+ "generator": {
+  "followUps": [
+   "What if the attribute changes over time? — SCD2 with surrogate keys and effective dating, or an explicit decision that history doesn't matter (Type 1) with the cost stated.",
+   "How do you stop fan-out? — grain checks as a validation gate; pre-aggregate to the fact grain before joining anything finer.",
+   "Who consumes this and how? — analyst marts versus application serving changes star-versus-OBT and how much denormalization you defend."
+  ],
+  "topicTalk": {
+   "Modeling:Architecture": "Layering is about contract per layer: raw landed as-is, conformed and typed, then business-ready marts — and layers exist inside every environment; bronze is not dev and gold is not prod.",
+   "Modeling:Dimensional": "Dimensional modeling narration: grain first, additive measures only (store numerator and denominator, never a precomputed average), attributes in dimensions, surrogate keys so history and multiple sources don't collide."
+  },
+  "trackOpen": [
+   "First sentence: the grain. One row per what. Everything else — keys, measures, history — is downstream of that.",
+   "Let me declare the grain and what questions this model has to answer, then the structure follows.",
+   "Modeling answers live or die on grain and history, so I'll start there before naming any tables."
+  ]
+ },
+ "track": "Modeling"
+}
