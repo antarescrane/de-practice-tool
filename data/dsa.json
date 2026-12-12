@@ -1,0 +1,1039 @@
+{
+ "exercises": [
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Space stated, not just time",
+    "Hash vs sort-merge tradeoff",
+    "Quadratic trap recognized in data code"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Nested loop O(n·m); hash join O(n+m) time, O(min) space; sort-merge O(n log n + m log m). List membership in a loop is the classic silent quadratic — set/dict fixes it.",
+   "id": "dsa-big-o",
+   "level": 1,
+   "minutes": 10,
+   "prompt": "You have two claim lists of sizes n and m. Give time and space for: nested loop join, hash join, sort-merge join, dedupe one list with a dict. Then: where does the classic O(n^2) quadratic hide in ordinary data code?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Nested-loop join: O(n*m) time, O(1) extra space.\nHash join: O(n+m) time, O(smaller side) space.\nSort-merge: O(n log n + m log m), low extra space.\nDict dedupe: O(n) time, O(unique) space.\n'x in list' in a loop: O(n^2) -> use a set.",
+   "tags": [
+    "big-o",
+    "dsa"
+   ],
+   "title": "Complexity for data joins: why sets beat lists",
+   "topic": "Complexity",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "One-pass complement trick",
+    "Counter + second scan, order preserved",
+    "Memory cost acknowledged"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Counting pass then scan; complement lookup (target - x) in one pass; defaultdict(list) grouping. Average O(1) lookup is the engine; worst case and memory are the caveats.",
+   "id": "dsa-hashmap",
+   "level": 1,
+   "minutes": 12,
+   "prompt": "Write three one-pass helpers (first unique event, two-sum-style complement lookup, group claims by provider). Explain the average/worst-case tradeoff and the memory price.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import Counter, defaultdict\n\ndef first_unique(seq):\n    counts = Counter(seq)\n    return next((x for x in seq if counts[x] == 1), None)\n\ndef two_sum(nums, target):\n    seen = {}\n    for i, x in enumerate(nums):\n        if target - x in seen:\n            return seen[target - x], i\n        seen[x] = i\n\ndef group_by_provider(pairs):\n    groups = defaultdict(list)\n    for claim_id, provider in pairs:\n        groups[provider].append(claim_id)\n    return dict(groups)",
+   "tags": [
+    "hashmap",
+    "dsa"
+   ],
+   "title": "Hash maps in data work: counting, lookup, grouping",
+   "topic": "Hash maps",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Half-open interval invariant stated",
+    "No off-by-one on boundaries (empty, all-smaller)",
+    "O(log n) with the halving argument"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Invariant: answer always inside [lo, hi). Use lo + (hi-lo)//2. Lower bound: when a[mid] < target go right, else record and go left.",
+   "id": "dsa-binary-search",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Write lower_bound (first index with a[i] >= target) with the half-open invariant stated. From it, derive binary search and first/last occurrence; handle empty/all-smaller.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def lower_bound(a, target):\n    lo, hi = 0, len(a)          # answer in [lo, hi)\n    while lo < hi:\n        mid = lo + (hi - lo) // 2\n        if a[mid] < target:\n            lo = mid + 1\n        else:\n            hi = mid\n    return lo                   # first index with a[i] >= target\n\ndef binary_search(a, target):\n    i = lower_bound(a, target)\n    return i if i < len(a) and a[i] == target else -1",
+   "tags": [
+    "binary-search",
+    "dsa"
+   ],
+   "title": "Binary search: bounds, variants, and the invariant",
+   "topic": "Search",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Queue vs stack/recursion",
+    "Visited set prevents reprocessing",
+    "Cycle detection needs in-stack state, not just visited"
+   ],
+   "context": "Pipeline DAG: dict of task -> list of downstream tasks.",
+   "followUp": null,
+   "hint": "BFS with a queue = level order = shortest path in unweighted graphs. DFS with visiting/done states detects cycles; post-order reversed = topological order.",
+   "id": "dsa-bfs-dfs",
+   "level": 2,
+   "minutes": 15,
+   "prompt": "Given the task graph, produce a traversal order with BFS and with DFS. When is BFS the right call, and how do you detect a cycle? What does post-order DFS give you for free?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import deque\n\ndef bfs(graph, start):\n    seen, order, q = {start}, [], deque([start])\n    while q:\n        node = q.popleft()\n        order.append(node)\n        for nxt in graph.get(node, []):\n            if nxt not in seen:\n                seen.add(nxt); q.append(nxt)\n    return order\n\ndef dfs(graph, start, seen=None, order=None):\n    seen = seen or set(); order = order or []\n    seen.add(start); order.append(start)\n    for nxt in graph.get(start, []):\n        if nxt not in seen:\n            dfs(graph, nxt, seen, order)\n    return order",
+   "tags": [
+    "graphs",
+    "bfs",
+    "dfs",
+    "dsa"
+   ],
+   "title": "BFS vs DFS on a pipeline DAG",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Amortized argument for monotonic stack",
+    "Empty-stack guard on closers",
+    "Indices on stack, not values, when positions matter"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Each element is pushed and popped at most once — amortized O(n). Bracket check: push openers, pop and match closers, empty at end.",
+   "id": "dsa-stack-queue",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Write balanced-brackets and next-greater-element. Why is each element pushed/popped at most once, and where do stacks show up in data work (parsing, evaluation)?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def balanced(s):\n    pairs = {\")\": \"(\", \"]\": \"[\", \"}\": \"{\"}\n    stack = []\n    for ch in s:\n        if ch in \"([{\":\n            stack.append(ch)\n        elif ch in pairs:\n            if not stack or stack.pop() != pairs[ch]:\n                return False\n    return not stack\n\ndef next_greater(a):\n    res, stack = [-1] * len(a), []   # stack of indices, decreasing values\n    for i, x in enumerate(a):\n        while stack and a[stack[-1]] < x:\n            res[stack.pop()] = x\n        stack.append(i)\n    return res",
+   "tags": [
+    "stack",
+    "queue",
+    "dsa"
+   ],
+   "title": "Stacks: brackets, monotonic next-greater",
+   "topic": "Stacks/queues",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Three orders distinguished by visit timing",
+    "Iterative version correct on skewed tree",
+    "Recursion depth risk named"
+   ],
+   "context": "Binary tree node: val, left, right. Think query-plan tree / nested JSON schema tree.",
+   "followUp": null,
+   "hint": "Post-order evaluates children before parent (plan execution). Pre-order serializes/copies. Iterative in-order: push left spine, pop, visit, go right.",
+   "id": "dsa-trees",
+   "level": 2,
+   "minutes": 15,
+   "prompt": "Write inorder/preorder/postorder recursively, then inorder iteratively. For each traversal: what is it for in practice (evaluation, serialization, copying)?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def inorder(node, out=None):\n    out = [] if out is None else out\n    if node:\n        inorder(node.left, out)\n        out.append(node.val)\n        inorder(node.right, out)\n    return out\n\ndef preorder(node, out=None):\n    out = [] if out is None else out\n    if node:\n        out.append(node.val)          # root first: copy/serialize\n        preorder(node.left, out)\n        preorder(node.right, out)\n    return out\n\ndef postorder(node, out=None):\n    out = [] if out is None else out\n    if node:\n        postorder(node.left, out)\n        postorder(node.right, out)\n        out.append(node.val)          # children first: evaluate plan\n    return out\n\ndef inorder_iter(root):\n    out, stack, node = [], [], root\n    while stack or node:\n        while node:\n            stack.append(node); node = node.left\n        node = stack.pop()\n        out.append(node.val)\n        node = node.right\n    return out",
+   "tags": [
+    "trees",
+    "recursion",
+    "dsa"
+   ],
+   "title": "Tree traversals: order matters",
+   "topic": "Trees",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Exponential blow-up explained via recomputation",
+    "Memoization key = subproblem identity",
+    "Space optimized only after correctness"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Naive fib-like recursion recomputes exponentially. Memoization caches each subproblem once: O(n). Bottom-up keeps only the last two values.",
+   "id": "dsa-recursion-dp",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Count the ways to reach n steps (1 or 2 at a time). Start from naive recursion, show the exponential blow-up, memoize, then go bottom-up O(1) space. When do you choose memoization vs tabulation?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def ways(n):            # bottom-up, O(n) time, O(1) space\n    a, b = 1, 1         # ways(0), ways(1)\n    for _ in range(n):\n        a, b = b, a + b\n    return a\n\n# memoized recursion: same recurrence, cache dict,\n# each subproblem solved once -> O(n) time/space.",
+   "tags": [
+    "dp",
+    "recursion",
+    "dsa"
+   ],
+   "title": "Recursion to DP: the memoization ladder",
+   "topic": "Recursion/DP",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Stability defined and used",
+    "Tuple key vs multi-pass equivalence",
+    "External sort chunk + merge sketch"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Python's Timsort is stable: equal keys keep prior order, so sort by secondary then primary. External sort: sort chunks to disk, k-way merge with a heap — Spark's shuffle sort is the distributed cousin.",
+   "id": "dsa-sorting",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Sort events by user then time. Why does stability matter, and how do you sort data that does not fit in memory? Sketch external sort.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def sort_events(events):\n    # tuple key: user first, then time. Python's sort is stable,\n    # so sorting by time first, then user, gives the same result.\n    return sorted(events, key=lambda e: (e[\"user_id\"], e[\"event_time\"]))\n\n# External merge sort (data > memory): split into memory-sized\n# chunks, sort each to disk, heap-merge the sorted runs.\n# O(n log n) with sequential I/O. Spark: sort within partitions\n# + shuffle — the same idea, distributed.",
+   "tags": [
+    "sorting",
+    "dsa"
+   ],
+   "title": "Sorting: stability, keys, and external sort",
+   "topic": "Sorting",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Discard argument stated, not just code",
+    "Sorted precondition noted",
+    "O(n) time, O(1) space"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Pair sum: sum too small → move left up (only way to increase); too big → move right down. Container: area limited by shorter wall; moving taller wall cannot help. Both discard a provably-useless region each step.",
+   "id": "dsa-two-pointers",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Pair-sum on a sorted array, then container-with-most-water. The answer is not just the code — state the discard argument: why moving this pointer cannot skip the answer.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def pair_sum(a, target):  # a sorted\n    i, j = 0, len(a) - 1\n    while i < j:\n        s = a[i] + a[j]\n        if s == target: return i, j\n        if s < target: i += 1\n        else: j -= 1\n    return None\n\ndef max_area(heights):\n    i, j, best = 0, len(heights) - 1, 0\n    while i < j:\n        best = max(best, min(heights[i], heights[j]) * (j - i))\n        if heights[i] < heights[j]:\n            i += 1   # shorter side can never do better: width only shrinks\n        else:\n            j -= 1\n    return best",
+   "tags": [
+    "two-pointers",
+    "dsa"
+   ],
+   "title": "Two pointers: pair sum and container",
+   "topic": "Two pointers",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Amortized argument",
+    "Left edge never moves backward",
+    "Fixed vs variable window variants"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Each index enters and leaves the window once — amortized O(n). Track last-seen positions; left edge jumps past the previous occurrence. Fixed-k window: add entering, subtract leaving.",
+   "id": "dsa-sliding-window",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Both are one-pass with amortized O(n): each index enters and leaves the window once. Where does the same shape show up in data work (session gaps, rolling windows in SQL)?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def longest_unique(s):\n    last, left, best = {}, 0, 0\n    for right, ch in enumerate(s):\n        if ch in last and last[ch] >= left:\n            left = last[ch] + 1\n        last[ch] = right\n        best = max(best, right - left + 1)\n    return best\n\ndef max_sum_k(nums, k):\n    window = sum(nums[:k])\n    best = window\n    for i in range(k, len(nums)):\n        window += nums[i] - nums[i - k]  # slide: add entering, drop leaving\n        best = max(best, window)\n    return best",
+   "tags": [
+    "sliding-window",
+    "dsa"
+   ],
+   "title": "Sliding window: longest unique substring, max sum k",
+   "topic": "Sliding window",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Prefix-difference identity derived",
+    "Seed {0:1} explained",
+    "Negatives kill sliding window, stated"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Prefix sum P; subarray (i..j) sums to k iff P[j] - P[i-1] = k. Count prior prefixes equal to P[j]-k in a hashmap. Negatives break window monotonicity, hence hashmap.",
+   "id": "dsa-prefix-sums",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Count subarrays summing to k. Derive the prefix-difference identity, explain the {0: 1} seed, and say why negative numbers break the sliding-window approach.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import Counter\n\ndef count_subarrays(nums, k):\n    seen = Counter({0: 1})\n    prefix = count = 0\n    for x in nums:\n        prefix += x\n        count += seen[prefix - k]\n        seen[prefix] += 1\n    return count\n\ndef range_sums(nums, queries):\n    prefix = [0]\n    for x in nums:\n        prefix.append(prefix[-1] + x)\n    return [prefix[r + 1] - prefix[l] for l, r in queries]",
+   "tags": [
+    "prefix-sums",
+    "hashmap",
+    "dsa"
+   ],
+   "title": "Prefix sums + hashmap: subarray sum = k",
+   "topic": "Hash maps",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Pointer rotation without losing next",
+    "Floyd gain argument",
+    "O(1) space vs visited-set O(n)"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Reverse: prev/cur/next pointer rotation, O(n)/O(1). Floyd: hare gains one step per iteration inside the cycle, so it must land on the tortoise. Cycle start: reset one pointer to head, advance both by one.",
+   "id": "dsa-linked-list",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Reverse in place O(1) space, and Floyd's cycle detection. Why is Floyd's hare guaranteed to catch the tortoise inside a cycle? How do you find the cycle's start?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def reverse(head):\n    prev = None\n    while head:\n        nxt = head.next\n        head.next = prev\n        prev, head = head, nxt\n    return prev\n\ndef has_cycle(head):\n    slow = fast = head\n    while fast and fast.next:\n        slow = slow.next\n        fast = fast.next.next\n        if slow is fast:\n            return True\n    return False",
+   "tags": [
+    "linked-list",
+    "dsa"
+   ],
+   "title": "Linked list: reverse, cycle detection",
+   "topic": "Linked lists",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Two-heap invariant stated",
+    "Negation trick for max-heap in Python",
+    "Insert/median complexities"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Two heaps: max-heap lower half, min-heap upper half; sizes differ by at most one, every lower ≤ every upper. Median is a heap top (or average of tops). Insert O(log n).",
+   "id": "dsa-heap-kth-median",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Kth largest with a size-k min-heap, then a streaming median with two heaps. State the invariants; say when this beats sorting.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\n\ndef kth_largest(nums, k):\n    heap = []  # size-k min-heap; heap[0] is the kth largest so far\n    for x in nums:\n        if len(heap) < k:\n            heapq.heappush(heap, x)\n        elif x > heap[0]:\n            heapq.heapreplace(heap, x)\n    return heap[0]\n\nclass MedianStream:\n    def __init__(self):\n        self.lo = []  # max-heap via negatives\n        self.hi = []  # min-heap\n    def add(self, x):\n        heapq.heappush(self.lo, -x)\n        heapq.heappush(self.hi, -heapq.heappop(self.lo))\n        if len(self.hi) > len(self.lo):\n            heapq.heappush(self.lo, -heapq.heappop(self.hi))\n    def median(self):\n        if len(self.lo) > len(self.hi):\n            return -self.lo[0]\n        return (-self.lo[0] + self.hi[0]) / 2",
+   "tags": [
+    "heap",
+    "dsa",
+    "top-tier"
+   ],
+   "title": "Heaps: kth largest and streaming median",
+   "topic": "Heaps",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Prefix operations are the point",
+    "Memory cost vs sorted-list alternative",
+    "End-of-word marker distinct from prefix"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Trie: O(length) per op regardless of dictionary size; prefix listing = DFS from prefix node. Hashmap cannot do prefixes; sorted list + bisect finds prefix range in O(log n + matches) with far less memory.",
+   "id": "dsa-trie",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Build a trie with insert/search/starts_with and words-with-prefix. When is a sorted list + bisect the better engineering choice?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "class Trie:\n    def __init__(self):\n        self.children = {}\n        self.end = False\n    def insert(self, word):\n        node = self\n        for ch in word:\n            node = node.children.setdefault(ch, Trie())\n        node.end = True\n    def _walk(self, prefix):\n        node = self\n        for ch in prefix:\n            if ch not in node.children:\n                return None\n            node = node.children[ch]\n        return node\n    def search(self, word):\n        node = self._walk(word)\n        return node is not None and node.end\n    def starts_with(self, prefix):\n        return self._walk(prefix) is not None\n    def words_with_prefix(self, prefix):\n        node = self._walk(prefix)\n        if node is None:\n            return []\n        out = []\n        def collect(n, path):\n            if n.end:\n                out.append(path)\n            for ch in sorted(n.children):\n                collect(n.children[ch], path + ch)\n        collect(node, prefix)\n        return sorted(out)",
+   "tags": [
+    "trie",
+    "dsa"
+   ],
+   "title": "Trie: prefix search and when NOT to build one",
+   "topic": "Trees",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both optimizations present",
+    "Amortized alpha argument",
+    "Identity-resolution application"
+   ],
+   "context": "Accounts linked by shared device/email edges; find account clusters (identity resolution shape)",
+   "followUp": null,
+   "hint": "Path compression flattens trees on find; union by rank keeps them shallow; combined amortized alpha(n). Identity graphs: union accounts sharing identifiers, clusters = components.",
+   "id": "dsa-union-find",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Two accounts are the same person if they share a device or email (transitively). Cluster them with union-find. Explain path compression and union by rank, and the amortized cost.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "class DSU:\n    def __init__(self, n):\n        self.parent = list(range(n))\n        self.rank = [0] * n\n    def find(self, x):\n        while self.parent[x] != x:\n            self.parent[x] = self.parent[self.parent[x]]\n            x = self.parent[x]\n        return x\n    def union(self, a, b):\n        ra, rb = self.find(a), self.find(b)\n        if ra == rb: return\n        if self.rank[ra] < self.rank[rb]:\n            ra, rb = rb, ra\n        self.parent[rb] = ra\n        if self.rank[ra] == self.rank[rb]:\n            self.rank[ra] += 1",
+   "tags": [
+    "union-find",
+    "graphs",
+    "dsa"
+   ],
+   "title": "Union-find: entity resolution by shared identifiers",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Indegree bookkeeping correct",
+    "Cycle = leftover nodes",
+    "Parallel levels from Kahn"
+   ],
+   "context": "dbt/Airflow dependency graph: model -> models it depends on",
+   "followUp": null,
+   "hint": "Kahn: repeatedly emit zero-indegree nodes, decrement neighbors. Leftover nodes with indegree > 0 = cycle. Either algorithm works; Kahn naturally exposes parallel levels (all zero-indegree nodes can run concurrently).",
+   "id": "dsa-topological-sort",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Order models by dependency (Kahn's algorithm). Detect cycles. How do you get parallel levels — which models can run at the same time?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import defaultdict, deque\n\ndef topo_sort(nodes, deps):  # deps[n] = prerequisites of n\n    indegree = {n: 0 for n in nodes}\n    dependents = defaultdict(list)\n    for n in nodes:\n        for d in deps.get(n, []):\n            dependents[d].append(n)\n            indegree[n] += 1\n    queue = deque(n for n in nodes if indegree[n] == 0)\n    order = []\n    while queue:\n        n = queue.popleft()\n        order.append(n)\n        for m in dependents[n]:\n            indegree[m] -= 1\n            if indegree[m] == 0:\n                queue.append(m)\n    return order if len(order) == len(nodes) else None  # cycle",
+   "tags": [
+    "graphs",
+    "topological-sort",
+    "dsa"
+   ],
+   "title": "Topological sort: dbt/Airflow ordering",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Lazy deletion of stale heap entries",
+    "Non-negative precondition argued",
+    "O((V+E) log V) stated"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Heap pops smallest tentative distance; stale entries skipped by comparing to recorded best. Greedy finalization assumes non-negative edges — a later negative edge could improve a finalized node. Negative weights: Bellman-Ford O(VE).",
+   "id": "dsa-dijkstra",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Shortest paths in a weighted graph. Why skip stale heap entries, why do negative edges break the greedy argument, and what's the fix?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\n\ndef dijkstra(graph, start):  # graph[u] = [(v, w), ...]\n    dist = {start: 0}\n    heap = [(0, start)]\n    while heap:\n        d, u = heapq.heappop(heap)\n        if d > dist.get(u, float(\"inf\")):\n            continue  # stale entry\n        for v, w in graph.get(u, []):\n            nd = d + w\n            if nd < dist.get(v, float(\"inf\")):\n                dist[v] = nd\n                heapq.heappush(heap, (nd, v))\n    return dist",
+   "tags": [
+    "graphs",
+    "dijkstra",
+    "dsa",
+    "top-tier"
+   ],
+   "title": "Dijkstra: cheapest path, stale entries, negative edges",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Decision tree drawn/explained",
+    "Path copy on record, pop on backtrack",
+    "Exponential complexity owned"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Include/exclude per element: 2^n leaves. Pruning cuts branches that cannot reach target (sorted + remaining-sum bound). Exponential is fine for n=20 interview inputs, fatal for n=10^6 pipeline rows.",
+   "id": "dsa-backtracking",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Generate all subsets, then subsets summing to target with pruning. Explain the decision tree and why exponential is acceptable here but fatal at pipeline scale.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def subsets(nums):\n    result = []\n    def backtrack(i, path):\n        if i == len(nums):\n            result.append(list(path))\n            return\n        backtrack(i + 1, path)          # exclude\n        path.append(nums[i])\n        backtrack(i + 1, path)          # include\n        path.pop()\n    backtrack(0, [])\n    return result\n\ndef subsets_with_sum(nums, target):\n    result = []\n    def backtrack(i, path, total):\n        if total == target:\n            result.append(list(path))\n            return\n        if i == len(nums) or total > target:  # prune (positive nums)\n            return\n        backtrack(i + 1, path, total)\n        path.append(nums[i])\n        backtrack(i + 1, path, total + nums[i])\n        path.pop()\n    backtrack(0, [], 0)\n    return result",
+   "tags": [
+    "backtracking",
+    "recursion",
+    "dsa"
+   ],
+   "title": "Backtracking: subsets and subset sum with pruning",
+   "topic": "Recursion/DP",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Earliest-finish, not start/duration",
+    "Exchange argument sketched",
+    "Counterexample for wrong greedy"
+   ],
+   "context": "Jobs with start/end times on one worker; maximize number of jobs completed",
+   "followUp": null,
+   "hint": "Sort by end time, take each job that starts after last taken ends. Exchange: any optimal solution's first job can be swapped for the earliest-finishing job without hurting feasibility; induct.",
+   "id": "dsa-greedy-intervals",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Maximize jobs on one worker by earliest finish time. Prove it with the exchange argument, and give the counterexample for earliest-start greedy.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def max_jobs(jobs):  # (start, end)\n    jobs = sorted(jobs, key=lambda j: j[1])\n    taken, last_end = 0, float(\"-inf\")\n    for start, end in jobs:\n        if start >= last_end:\n            taken += 1\n            last_end = end\n    return taken",
+   "tags": [
+    "greedy",
+    "intervals",
+    "dsa"
+   ],
+   "title": "Greedy intervals: activity selection",
+   "topic": "Greedy",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Cancellation argument",
+    "Basic bit ops fluent",
+    "Real systems connection (bloom/flags)"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "x XOR x = 0, x XOR 0 = x, XOR is commutative — pairs cancel. Bloom filters and flag columns are bitmask systems; permission checks are AND operations.",
+   "id": "dsa-bit-manipulation",
+   "level": 1,
+   "minutes": 9,
+   "prompt": "Find the element that appears once when all others appear twice. Then connect bit operations to real systems: flag columns, bloom filters, permission masks.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def single(nums):\n    acc = 0\n    for x in nums:\n        acc ^= x\n    return acc\n\ndef count_bits(x):\n    return bin(x).count(\"1\")  # or x.bit_count() in 3.10+\n\n# bit ops: check (x >> i) & 1; set x | (1 << i);\n# clear x & ~(1 << i). Masks show up as flag columns,\n# bloom filters, and permission sets.",
+   "tags": [
+    "bits",
+    "dsa"
+   ],
+   "title": "Bits: single number, flags, and bloom filters",
+   "topic": "Bits",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Grid-as-graph mapping",
+    "Iterative avoids recursion depth",
+    "Visited marked on push, not pop"
+   ],
+   "context": "Grid of '1' (land) and '0' (water)",
+   "followUp": null,
+   "hint": "Cells are nodes, 4-neighbor adjacency is edges. DFS/BFS from each unvisited land cell, mark visited (separate set or mutate grid — mutation tradeoff). O(rows×cols).",
+   "id": "dsa-matrix-islands",
+   "level": 2,
+   "minutes": 12,
+   "prompt": "Count islands of '1's. Map the grid to a graph (cells = nodes, 4-neighbors = edges), flood-fill each unvisited land cell, and say why iterative beats recursion for a huge grid.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def count_islands(grid):\n    if not grid: return 0\n    rows, cols = len(grid), len(grid[0])\n    seen = set()\n    islands = 0\n    for r in range(rows):\n        for c in range(cols):\n            if grid[r][c] != \"1\" or (r, c) in seen:\n                continue\n            islands += 1\n            stack = [(r, c)]\n            seen.add((r, c))\n            while stack:\n                x, y = stack.pop()\n                for dx, dy in ((1,0),(-1,0),(0,1),(0,-1)):\n                    nx, ny = x + dx, y + dy\n                    if (0 <= nx < rows and 0 <= ny < cols\n                            and grid[nx][ny] == \"1\"\n                            and (nx, ny) not in seen):\n                        seen.add((nx, ny))\n                        stack.append((nx, ny))\n    return islands",
+   "tags": [
+    "graphs",
+    "matrix",
+    "dsa"
+   ],
+   "title": "Matrix islands: grid as graph",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Signature as hash key",
+    "Window counts maintained incrementally",
+    "Signature cost tradeoff"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Group by signature: sorted chars O(k log k) or 26-count tuple O(k). Pattern search: maintain window counts, compare in O(1) amortized with a matches counter or Counter equality per slide (alphabet-sized).",
+   "id": "dsa-anagram-window",
+   "level": 2,
+   "minutes": 11,
+   "prompt": "Group words by anagram signature and find all anagram occurrences of a pattern in text. Compare sorted-signature vs count-tuple signatures, and maintain the window counts incrementally.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import defaultdict\n\ndef group_anagrams(words):\n    groups = defaultdict(list)\n    for w in words:\n        groups[tuple(sorted(w))].append(w)\n    return list(groups.values())\n\ndef find_anagrams(text, pattern):\n    from collections import Counter\n    if len(pattern) > len(text):\n        return []\n    need = Counter(pattern)\n    window = Counter(text[:len(pattern)])\n    out = []\n    for i in range(len(text) - len(pattern) + 1):\n        if window == need:\n            out.append(i)\n        if i + len(pattern) < len(text):\n            window[text[i]] -= 1\n            if window[text[i]] == 0:\n                del window[text[i]]\n            window[text[i + len(pattern)]] += 1\n    return out\n\n# count-tuple signature: O(k) build, fixed-size key;\n# sorted signature: simpler, O(k log k).",
+   "tags": [
+    "strings",
+    "hashmap",
+    "dsa"
+   ],
+   "title": "Anagrams: group by signature, find in text",
+   "topic": "Strings",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Greedy counterexample ready",
+    "State/transition/base case",
+    "Loop-order semantics explained"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Greedy fails: coins [1,3,4], amount 6 → greedy 4+1+1, optimal 3+3. DP: dp[a] = 1 + min(dp[a-c]). Count ways: coin-outer loop = combinations; amount-outer = permutations.",
+   "id": "dsa-coin-change",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Minimum coins for an amount (with the greedy counterexample) and number of combinations. Explain why coin-outer vs amount-outer loops give combinations vs permutations.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def min_coins(coins, amount):\n    INF = float(\"inf\")\n    dp = [0] + [INF] * amount\n    for a in range(1, amount + 1):\n        for c in coins:\n            if c <= a:\n                dp[a] = min(dp[a], dp[a - c] + 1)\n    return dp[amount] if dp[amount] != INF else -1\n\ndef count_ways(coins, amount):  # combinations\n    dp = [1] + [0] * amount\n    for c in coins:             # coin-outer = combinations\n        for a in range(c, amount + 1):\n            dp[a] += dp[a - c]\n    return dp[amount]",
+   "tags": [
+    "dp",
+    "dsa",
+    "top-tier"
+   ],
+   "title": "Coin change: min coins and counting ways",
+   "topic": "Recursion/DP",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Event transformation correct",
+    "Tie order matches interval semantics",
+    "Peak time reported, not just count"
+   ],
+   "context": "Session intervals [start, end); find peak concurrency and when it occurs",
+   "followUp": null,
+   "hint": "Events: (time, +1) starts, (time, -1) ends; sort with ends before starts at equal times for [start, end) semantics. Running sum's max is peak concurrency. O(n log n) from sort.",
+   "id": "dsa-sweep-line",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Given session intervals, find peak concurrency and when it happens. Convert intervals to events, handle ties at equal times, and connect to the SQL window-function equivalent.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def peak_concurrency(intervals):\n    events = []\n    for start, end in intervals:\n        events.append((start, 1))\n        events.append((end, -1))\n    # ends (-1) sort before starts (+1) at equal time\n    events.sort(key=lambda e: (e[0], e[1]))\n    cur = peak = 0\n    peak_time = None\n    for time, delta in events:\n        cur += delta\n        if cur > peak:\n            peak, peak_time = cur, time\n    return peak, peak_time",
+   "tags": [
+    "intervals",
+    "sweep-line",
+    "dsa",
+    "top-tier"
+   ],
+   "title": "Sweep line: peak concurrency from intervals",
+   "topic": "Intervals",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "get refreshes recency, not just put",
+    "Updating an existing key at capacity evicts nobody",
+    "Can name why get becomes a write (matters for locking/read replicas)",
+    "Complexity stated per operation, space O(capacity)"
+   ],
+   "context": "class LRUCache(capacity); get(key) -> value or -1; put(key, value) evicts least-recently-used at capacity",
+   "followUp": "Why get becomes a write (thread safety, read replicas), and the Redis-style approximate-LRU tradeoff.",
+   "hint": "Hash map for O(1) lookup + doubly linked list (or OrderedDict) for O(1) recency updates. get and put both refresh recency; eviction removes the list head. The trap: updating an existing key at capacity must not evict.",
+   "id": "dsa-tt-lru-cache",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Design a least-recently-used cache with O(1) get and put: combine a hash map for lookup with a doubly linked list for recency order. Implement get/put, including updating an existing key and evicting at capacity. Follow-up: why get becomes a write (thread safety, read replicas), and the Redis-style approximate-LRU tradeoff.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import OrderedDict\n\nclass LRUCache:\n    def __init__(self, capacity):\n        self.capacity = capacity\n        self.cache = OrderedDict()  # key -> value, LRU first\n\n    def get(self, key):\n        if key not in self.cache:\n            return -1\n        self.cache.move_to_end(key)  # now most-recently-used\n        return self.cache[key]\n\n    def put(self, key, value):\n        if key in self.cache:\n            self.cache.move_to_end(key)\n        self.cache[key] = value\n        if len(self.cache) > self.capacity:\n            self.cache.popitem(last=False)  # evict LRU\n\n# Why both: a dict alone cannot find the LRU key in O(1);\n# a list alone cannot find an arbitrary key in O(1).\n# Thread-safe: one lock around get/put (recency makes get a write).\n# Approximate LRU (Redis-style): sample a few keys, evict the\n# oldest sampled — O(1) with far less bookkeeping, worse hit rate.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "lru",
+    "design",
+    "hashmap"
+   ],
+   "title": "LRU cache — hash map + linked list, get as a write",
+   "topic": "Design a data structure",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Partition invariant stated before coding: left size fixed, max(left) <= min(right)",
+    "Sentinels handle empty left/right without special cases",
+    "Even total averages the two middle values; odd takes max of left",
+    "O(log(min(m,n))) time, O(1) space — and why searching the shorter array"
+   ],
+   "context": "median_two_sorted(a, b): both sorted, return the median of the combined multiset",
+   "followUp": "Median of K sorted arrays, and where this partitioning idea shows up in distributed data (range partitioning, merge joins).",
+   "hint": "Partition both arrays so left halves hold (m+n+1)//2 elements and max(left) <= min(right). Binary search the cut in the shorter array; the other cut is forced. Use -inf/+inf sentinels at the edges instead of branching.",
+   "id": "dsa-tt-median-two-sorted",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Find the median of two sorted arrays in O(log(min(m, n))) without merging. Binary-search the partition cut in the shorter array; handle odd/even totals and empty-array edges. Follow-up: median of K sorted arrays, and where this partitioning idea shows up in distributed data (range partitioning, merge joins).",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def median_two_sorted(a, b):\n    if len(a) > len(b):\n        a, b = b, a  # binary search the shorter array\n    m, n = len(a), len(b)\n    half = (m + n + 1) // 2\n    lo, hi = 0, m\n    while lo <= hi:\n        i = (lo + hi) // 2      # take i elements from a\n        j = half - i            # take j elements from b\n        a_left = a[i - 1] if i > 0 else float('-inf')\n        a_right = a[i] if i < m else float('inf')\n        b_left = b[j - 1] if j > 0 else float('-inf')\n        b_right = b[j] if j < n else float('inf')\n        if a_left <= b_right and b_left <= a_right:\n            if (m + n) % 2 == 1:\n                return float(max(a_left, b_left))\n            return (max(a_left, b_left) + min(a_right, b_right)) / 2\n        if a_left > b_right:\n            hi = i - 1  # took too many from a\n        else:\n            lo = i + 1  # took too few from a\n    raise ValueError('inputs must be sorted')",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "binary-search",
+    "partition"
+   ],
+   "title": "Median of two sorted arrays — binary-search the partition",
+   "topic": "Search",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Wildcard buckets instead of pairwise word comparison",
+    "Visited marked at enqueue time (else exponential re-queueing)",
+    "Returns 0 when end is absent or unreachable",
+    "Complexity in N and word length L, not just 'BFS is linear'"
+   ],
+   "context": "word_ladder(begin, end, words): change one letter at a time, every intermediate word in the list; return ladder length (words count) or 0",
+   "followUp": "Bidirectional BFS, and returning the path instead of just the length.",
+   "hint": "Naive neighbor check is O(N * L) per word. Bucket words by wildcard pattern (h*t, *ot, ho*) so neighbors are one dict lookup. BFS level by level; mark visited when enqueuing, not when dequeuing.",
+   "id": "dsa-tt-word-ladder",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Shortest transformation sequence from begin to end, changing one letter at a time, every intermediate word in the dictionary. Naive neighbor search is O(N × L) per word — fix it with wildcard buckets (h*t, *ot, ho*). Follow-up: bidirectional BFS, and returning the path instead of just the length.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import defaultdict, deque\n\ndef word_ladder(begin, end, words):\n    word_set = set(words)\n    if end not in word_set:\n        return 0\n    buckets = defaultdict(list)\n    for w in word_set:\n        for i in range(len(w)):\n            buckets[w[:i] + '*' + w[i + 1:]].append(w)\n    queue = deque([(begin, 1)])\n    visited = {begin}\n    while queue:\n        word, dist = queue.popleft()\n        for i in range(len(word)):\n            pattern = word[:i] + '*' + word[i + 1:]\n            for nxt in buckets[pattern]:\n                if nxt == end:\n                    return dist + 1\n                if nxt not in visited:\n                    visited.add(nxt)\n                    queue.append((nxt, dist + 1))\n    return 0\n\n# Bidirectional: expand the smaller frontier from both ends;\n# branching factor b, depth d: b^d becomes 2 * b^(d/2).\n# Returning the path: parent pointers, or DFS on the BFS DAG.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "bfs",
+    "graphs"
+   ],
+   "title": "Word ladder — BFS over wildcard buckets",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Only first differing character creates an edge",
+    "Prefix-violation case returns '' even with no cycle",
+    "Duplicate edges do not double-count indegree",
+    "Cycle detected by output length, reported as ''"
+   ],
+   "context": "alien_order(words): words sorted in an unknown alphabet; return the lexicographically smallest valid letter order, or '' if impossible",
+   "followUp": "Where this shows up in data (dependency resolution, schema ordering) and why Kahn's with a min-heap gives the lexicographic answer.",
+   "hint": "Only the first differing character of adjacent words gives a constraint. A longer word before its own prefix ('abc' before 'ab') is invalid with no character constraint at all. Kahn's algorithm with a min-heap gives the lexicographically smallest order; leftover nodes mean a cycle.",
+   "id": "dsa-tt-alien-dictionary",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Words are sorted in an unknown alphabet; recover the letter order. Only the first differing character of adjacent words constrains; a longer word before its own prefix is invalid. Return the lexicographically smallest valid order or ''. Follow-up: where this shows up in data (dependency resolution, schema ordering) and why Kahn's with a min-heap gives the lexicographic answer.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\nfrom collections import defaultdict\n\ndef alien_order(words):\n    graph = defaultdict(set)\n    indegree = {c: 0 for w in words for c in w}\n    for w1, w2 in zip(words, words[1:]):\n        if len(w1) > len(w2) and w1.startswith(w2):\n            return ''  # prefix rule violated\n        for c1, c2 in zip(w1, w2):\n            if c1 != c2:\n                if c2 not in graph[c1]:\n                    graph[c1].add(c2)\n                    indegree[c2] += 1\n                break  # only the first difference constrains\n    heap = [c for c, d in indegree.items() if d == 0]\n    heapq.heapify(heap)\n    order = []\n    while heap:\n        c = heapq.heappop(heap)\n        order.append(c)\n        for nxt in graph[c]:\n            indegree[nxt] -= 1\n            if indegree[nxt] == 0:\n                heapq.heappush(heap, nxt)\n    return ''.join(order) if len(order) == len(indegree) else ''",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "topological-sort",
+    "graphs"
+   ],
+   "title": "Alien dictionary — constraints from first differences, topological order",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "State defined in one sentence before coding",
+    "Base row/column = pure insertions/deletions",
+    "Diagonal saved before overwrite in the one-row version",
+    "Time O(m*n); space tradeoff named (reconstruction lost)"
+   ],
+   "context": "edit_distance(a, b): min insert/delete/substitute operations turning a into b",
+   "followUp": "Reconstructing the edit sequence (why the one-row version loses it), and spell-correction / fuzzy-match applications in data quality.",
+   "hint": "dp[i][j] = distance between a[:i] and b[:j]. Match: dp[i-1][j-1]. Else 1 + min(delete dp[i-1][j], insert dp[i][j-1], substitute dp[i-1][j-1]). One-row version needs the diagonal saved before overwrite.",
+   "id": "dsa-tt-edit-distance",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Minimum insert/delete/substitute operations to transform one string into another. Define dp[i][j] precisely, then optimize to one row — saving the diagonal before overwrite. Follow-up: reconstructing the edit sequence (why the one-row version loses it), and spell-correction / fuzzy-match applications in data quality.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def edit_distance(a, b):\n    # dp[j] = distance between processed prefix of a and b[:j]\n    dp = list(range(len(b) + 1))\n    for i, ca in enumerate(a, 1):\n        prev_diag = dp[0]\n        dp[0] = i\n        for j, cb in enumerate(b, 1):\n            above = dp[j]\n            if ca == cb:\n                dp[j] = prev_diag\n            else:\n                dp[j] = 1 + min(dp[j],      # delete from a\n                                dp[j - 1],  # insert into a\n                                prev_diag)  # substitute\n            prev_diag = above\n    return dp[len(b)]\n\n# Full table O(m*n) space also allows backtracking the edit\n# sequence; the one-row version trades that away for O(n).",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "dp",
+    "strings"
+   ],
+   "title": "Edit distance — DP state, one-row optimization, backtracking",
+   "topic": "Strings",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "tails invariant stated correctly (smallest possible tail per length)",
+    "bisect_left for strictly increasing; can flip to bisect_right and explain",
+    "Knows tails itself is not a valid subsequence",
+    "O(n log n) time, O(n) space"
+   ],
+   "context": "lis_length(nums): length of the longest strictly increasing subsequence",
+   "followUp": "Why tails is not itself a valid subsequence, reconstructing one, and the bisect_left vs bisect_right distinction.",
+   "hint": "tails[k] = smallest possible last value of an increasing subsequence of length k+1. For each x, bisect_left finds where x extends/replaces; replacing keeps future options open. Strictly increasing uses bisect_left; non-decreasing uses bisect_right.",
+   "id": "dsa-tt-lis",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Length of the longest strictly increasing subsequence in O(n log n). Maintain tails[k] = smallest possible tail of an increasing subsequence of length k+1; bisect_left to place each element. Follow-up: why tails is not itself a valid subsequence, reconstructing one, and the bisect_left vs bisect_right distinction.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import bisect\n\ndef lis_length(nums):\n    tails = []\n    for x in nums:\n        i = bisect.bisect_left(tails, x)\n        if i == len(tails):\n            tails.append(x)   # x extends the longest subsequence\n        else:\n            tails[i] = x      # x is a smaller tail for length i+1\n    return len(tails)\n\n# tails is always sorted, but is NOT itself a subsequence of\n# nums. Reconstructing a real LIS needs, per element, the index\n# of its predecessor in the best subsequence ending there.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "dp",
+    "binary-search"
+   ],
+   "title": "Longest increasing subsequence — tails array and binary search",
+   "topic": "Search",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Correctness argument: smaller side's max binds, so it can be settled",
+    "Running max updated before computing water at that index",
+    "O(n) time, O(1) space; can contrast prefix-max and stack versions",
+    "Flat/empty/single-bar inputs return 0"
+   ],
+   "context": "trap(height): elevation map, unit-width bars; return trapped water volume",
+   "followUp": "Prefix-max and monotonic-stack variants, and the O(n²) center-expansion baseline.",
+   "hint": "Water above i = min(max_left, max_right) - height[i]. With pointers at both ends, the side with the smaller running max is the binding constraint, so that side can be settled and advanced.",
+   "id": "dsa-tt-trapping-rain",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Given an elevation map, compute trapped water. The two-pointer version settles the side whose running max is smaller — explain why that side is the binding constraint. Follow-up: prefix-max and monotonic-stack variants, and the O(n²) center-expansion baseline.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def trap(height):\n    left, right = 0, len(height) - 1\n    left_max = right_max = 0\n    water = 0\n    while left < right:\n        if height[left] < height[right]:\n            # right side guarantees a wall at least height[right],\n            # so left_max is the binding constraint here\n            left_max = max(left_max, height[left])\n            water += left_max - height[left]\n            left += 1\n        else:\n            right_max = max(right_max, height[right])\n            water += right_max - height[right]\n            right -= 1\n    return water",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "two-pointers",
+    "stack"
+   ],
+   "title": "Trapping rain water — two pointers and the binding constraint",
+   "topic": "Two pointers",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Heap entries carry a tie-breaker so payloads never compare",
+    "Empty lists handled at seeding",
+    "O(N log k) time, O(k) working space beyond output",
+    "Connects to external sort / streaming merge unprompted"
+   ],
+   "context": "merge_k(lists): k sorted lists of ints; return one sorted list. Total N elements.",
+   "followUp": "Streaming over k files with O(k) memory, and the connection to external sort and LSM-tree compaction.",
+   "hint": "Min-heap of (value, list_index, element_index): the list_index tie-breaker keeps heap comparisons off the payload and makes output stable by list order. Each pop pushes the next element from the same list. O(N log k).",
+   "id": "dsa-tt-merge-k-sorted",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Merge k sorted lists in O(N log k). Heap entries carry (value, list_index, element_index) so the payload is never compared and output is stable by list order. Follow-up: streaming over k files with O(k) memory, and the connection to external sort and LSM-tree compaction.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "import heapq\n\ndef merge_k(lists):\n    heap = []\n    for li, lst in enumerate(lists):\n        if lst:\n            heapq.heappush(heap, (lst[0], li, 0))\n    out = []\n    while heap:\n        value, li, ei = heapq.heappop(heap)\n        out.append(value)\n        if ei + 1 < len(lists[li]):\n            heapq.heappush(heap, (lists[li][ei + 1], li, ei + 1))\n    return out\n\n# Streaming over k files: hold one buffered element per file,\n# same heap — memory O(k), not O(N). That is the merge step of\n# external sort and of LSM-tree compaction.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "heaps",
+    "merge"
+   ],
+   "title": "Merge K sorted lists — heap with tie-breaker",
+   "topic": "Heaps",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Deque invariant: indices in-window, values decreasing, front is max",
+    "Equal values evict older ones (>=), and why that is safe",
+    "Each index enters/leaves once, so O(n) amortized",
+    "k > len(nums) or empty input returns []"
+   ],
+   "context": "sliding_max(nums, k): max of every length-k window, left to right",
+   "followUp": "Equal-value handling (>= vs >) and where this appears in streaming analytics (rolling maxima, rate-limit windows).",
+   "hint": "Deque holds indices with decreasing values; front is the window max. Evict front when it leaves the window; pop back while the new value is >= the back's value (older equal values can never win again).",
+   "id": "dsa-tt-sliding-window-max",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Max of every length-k window in O(n). The deque holds indices with decreasing values; front is the max; evict the front when it leaves the window and pop the back while the new value dominates. Follow-up: equal-value handling (>= vs >) and where this appears in streaming analytics (rolling maxima, rate-limit windows).",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "from collections import deque\n\ndef sliding_max(nums, k):\n    dq = deque()  # indices, values strictly decreasing\n    out = []\n    for i, x in enumerate(nums):\n        if dq and dq[0] <= i - k:\n            dq.popleft()  # front fell out of the window\n        while dq and nums[dq[-1]] <= x:\n            dq.pop()  # dominated by x: smaller and older\n        dq.append(i)\n        if i >= k - 1:\n            out.append(nums[dq[0]])\n    return out",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "deque",
+    "sliding-window"
+   ],
+   "title": "Sliding window maximum — monotonic deque",
+   "topic": "Sliding window",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Counterexample for plain Dijkstra ready (cheap path burns stops)",
+    "Snapshot per round; in-place relaxation bug named",
+    "k stops means k+1 edges — off-by-one defended",
+    "Unreachable returns -1"
+   ],
+   "context": "cheapest_flights(n, flights, src, dst, k): flights are (u, v, price); at most k intermediate stops; return min price or -1",
+   "followUp": "Why the snapshot matters (in-place relaxation lets one round traverse many edges) and the complexity tradeoff.",
+   "hint": "Bellman-Ford limited to k+1 relaxation rounds, relaxing from a snapshot of the previous round's distances (in-place updates would let one round traverse many edges). Or Dijkstra over (cost, node, stops) state.",
+   "id": "dsa-tt-cheapest-flights",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. Cheapest price from src to dst with at most k intermediate stops. Plain Dijkstra settles each node once at its cheapest cost — but that path may burn too many stops. Use k+1 rounds of Bellman-Ford relaxations from a snapshot, or Dijkstra over (cost, node, stops) state. Follow-up: why the snapshot matters (in-place relaxation lets one round traverse many edges) and the complexity tradeoff.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def cheapest_flights(n, flights, src, dst, k):\n    INF = float('inf')\n    dist = [INF] * n\n    dist[src] = 0\n    for _ in range(k + 1):  # at most k stops = k+1 edges\n        nxt = dist[:]       # snapshot: one edge per round\n        for u, v, price in flights:\n            if dist[u] + price < nxt[v]:\n                nxt[v] = dist[u] + price\n        dist = nxt\n    return dist[dst] if dist[dst] != INF else -1\n\n# Why not plain Dijkstra: it settles each node once at its\n# cheapest cost, but that path may use more stops than a\n# slightly pricier one — and stops are a second budget.\n# Complexity O(k * E); state-Dijkstra is O(k * E log(kV)).",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "graphs",
+    "bellman-ford"
+   ],
+   "title": "Cheapest flights with at most K stops — Bellman–Ford, snapshot per round",
+   "topic": "Graphs",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "dp[0] = True base case explained (empty prefix)",
+    "Inner loop bounded by max word length",
+    "Word set for O(1) membership; slicing cost acknowledged",
+    "Can extend to count / enumerate and name the blow-up"
+   ],
+   "context": "word_break(s, words): can s be segmented entirely into dictionary words?",
+   "followUp": "Counting segmentations vs enumerating them (exponential blow-up) and tokenization in NLP pipelines.",
+   "hint": "dp[i] = s[:i] is segmentable; dp[0] = True. dp[i] if any dp[j] and s[j:i] in word set. Bound j by max word length so the inner loop is O(L) not O(n).",
+   "id": "dsa-tt-word-break",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Decide whether a string segments entirely into dictionary words. dp[i] = prefix s[:i] is segmentable; bound the inner loop by max word length. Follow-up: counting segmentations vs enumerating them (exponential blow-up) and tokenization in NLP pipelines.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def word_break(s, words):\n    word_set = set(words)\n    max_len = max((len(w) for w in word_set), default=0)\n    dp = [False] * (len(s) + 1)\n    dp[0] = True\n    for i in range(1, len(s) + 1):\n        for j in range(max(0, i - max_len), i):\n            if dp[j] and s[j:i] in word_set:\n                dp[i] = True\n                break\n    return dp[len(s)]\n\n# All segmentations: DFS + memo returning lists — output size\n# itself can be exponential, so say that before coding it.\n# Counting: dp[i] sums dp[j] instead of OR-ing.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "dp",
+    "strings"
+   ],
+   "title": "Word break — DP segmentation and the max-word-length bound",
+   "topic": "Strings",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Return-to-parent (one side) vs answer candidate (both sides) distinguished",
+    "Negative child gains clamped to 0; all-negative tree returns the least-negative node",
+    "best initialized to -inf, not 0",
+    "O(n) time; recursion depth risk named"
+   ],
+   "context": "max_path_sum(root): root is [value, left, right] nested lists or None; path is any node-to-node route, at least one node",
+   "followUp": "All-negative trees, and recursion depth on a skewed tree.",
+   "hint": "gain(node) = value + max(0, gain(left), gain(right)) — one side only, because a path through the parent cannot branch. Answer candidate at node = value + max(0,gain(left)) + max(0,gain(right)). Track the answer separately, initialized to -inf.",
+   "id": "dsa-tt-max-path-sum",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. The max path can pass through any node and any two of its branches — but the value a node returns to its parent can only go through one side. Separate the two: gain(node) returns the best one-side path, while a global best tracks value + left_gain + right_gain. Follow-up: all-negative trees, and recursion depth on a skewed tree.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def max_path_sum(root):\n    best = float('-inf')\n\n    def gain(node):\n        nonlocal best\n        if node is None:\n            return 0\n        value, left, right = node\n        left_gain = max(0, gain(left))    # drop negative branches\n        right_gain = max(0, gain(right))\n        # path through this node may use both sides\n        best = max(best, value + left_gain + right_gain)\n        # but the parent can only extend through one side\n        return value + max(left_gain, right_gain)\n\n    gain(root)\n    return best",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "trees",
+    "recursion"
+   ],
+   "title": "Binary tree maximum path sum — return-to-parent vs global answer",
+   "topic": "Trees",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "lowbit(i) = i & -i explained as range length stored at i",
+    "Update climbs, query descends — not the reverse",
+    "0-based/1-based conversion at the boundary only",
+    "Knows segment tree buys range min/max and lazy range updates"
+   ],
+   "context": "class Fenwick(n): add(i, delta) and prefix(i) inclusive, range_sum(l, r); 0-based externally",
+   "followUp": "Range sums, when a segment tree wins instead (range min/max, lazy range updates), and the running-total use case in streaming analytics.",
+   "hint": "tree[i] (1-based) stores the sum of the lowbit(i) = i & -i elements ending at i. Update climbs i += lowbit(i); prefix query descends i -= lowbit(i). Convert 0-based outside to 1-based inside exactly once, at the boundary.",
+   "id": "dsa-tt-fenwick",
+   "level": 3,
+   "minutes": 30,
+   "prompt": "Timed, 30 min. A binary indexed tree supporting point updates and prefix-sum queries, both O(log n). tree[i] (1-based) stores the sum of the lowbit(i) elements ending at i; update climbs i += lowbit(i), query descends i -= lowbit(i). Follow-up: range sums, when a segment tree wins instead (range min/max, lazy range updates), and the running-total use case in streaming analytics.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "class Fenwick:\n    def __init__(self, n):\n        self.n = n\n        self.tree = [0] * (n + 1)  # 1-based internally\n\n    def add(self, i, delta):\n        i += 1\n        while i <= self.n:\n            self.tree[i] += delta\n            i += i & -i  # climb to the next covering range\n\n    def prefix(self, i):\n        i += 1\n        total = 0\n        while i > 0:\n            total += self.tree[i]\n            i -= i & -i  # strip the lowest set bit\n        return total\n\n    def range_sum(self, l, r):\n        return self.prefix(r) - (self.prefix(l - 1) if l > 0 else 0)",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "fenwick",
+    "design"
+   ],
+   "title": "Fenwick tree — prefix sums with point updates in O(log n)",
+   "topic": "Design a data structure",
+   "track": "DSA"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both odd and even centers tried",
+    "Tie keeps earliest (strict > update)",
+    "O(n^2) worst case named (all same character); Manacher mentioned honestly",
+    "Substring vs subsequence distinguished"
+   ],
+   "context": "longest_palindrome(s): return the longest palindromic substring; earliest one on ties",
+   "followUp": "The O(n²) worst case (all same character), Manacher's O(n) algorithm at a sketch level, and substring vs subsequence.",
+   "hint": "2n-1 centers: each character (odd) and each gap (even). Expand while ends match. Track best start/length; update only on strictly longer so ties keep the earliest.",
+   "id": "dsa-tt-longest-palindrome",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Find the longest palindromic substring: 2n−1 centers, expand while ends match, track best start/length with strictly-longer updates so ties keep the earliest. Follow-up: the O(n²) worst case (all same character), Manacher's O(n) algorithm at a sketch level, and substring vs subsequence.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "def longest_palindrome(s):\n    if not s:\n        return ''\n    best_start, best_len = 0, 1\n\n    def expand(left, right):\n        nonlocal best_start, best_len\n        while left >= 0 and right < len(s) and s[left] == s[right]:\n            length = right - left + 1\n            if length > best_len:\n                best_start, best_len = left, length\n            left -= 1\n            right += 1\n\n    for i in range(len(s)):\n        expand(i, i)      # odd-length center\n        expand(i, i + 1)  # even-length center\n    return s[best_start:best_start + best_len]",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "strings",
+    "two-pointers"
+   ],
+   "title": "Longest palindromic substring — expand around center",
+   "topic": "Two pointers",
+   "track": "DSA"
+  }
+ ],
+ "generator": {
+  "followUps": [
+   "What's the complexity, and can you do better? — state time and space, name the bottleneck operation, and whether the bound is inherent.",
+   "What are the edge cases? — empty input, single element, duplicates, already-sorted/reverse-sorted, and values at the boundaries.",
+   "How would this change at data-engineering scale? — connect the pattern to dedupe, sessionization, or top-N per group in SQL/Spark if it genuinely maps."
+  ],
+  "topicTalk": {
+   "DSA:Design a data structure": "Data-structure design narration: state the operation contract and its complexity targets first, then which structures combine to hit them — and what each structure alone cannot do. The invariant is the answer; the code follows it.",
+   "DSA:Graphs": "Graph problems: name the representation, BFS versus DFS and why — shortest path in unweighted graphs means BFS — visited-set discipline, and complexity in V and E.",
+   "DSA:Heaps": "Heap narration: what stays in the heap, what its size is bounded by, and what the top element means. Tie-breaking is part of the design — payloads must never be compared by accident.",
+   "DSA:Recursion/DP": "DP narration: define the state in one sentence, write the recurrence, name the base cases, then decide memoization versus tabulation and the space you actually need.",
+   "DSA:Search": "Binary search narration: state the invariant the answer stays inside, how each probe shrinks it, and why the loop terminates. The partition/median variants live or die on that invariant.",
+   "DSA:Sliding window": "Sliding window: name the window invariant and what state summarizes it, then why each element enters and leaves once — that amortized argument is the complexity claim.",
+   "DSA:Strings": "String problems: clarify alphabet, case, and empty-input behavior first, then the state or center structure. Slicing costs O(length) in Python — I'd account for it instead of hiding it.",
+   "DSA:Trees": "Tree recursion: separate what a node returns to its parent from what it contributes to the global answer — conflating those two is the classic bug. Then recursion depth and the iterative fallback.",
+   "DSA:Two pointers": "Two pointers only work with a monotonicity argument: I'd say out loud why advancing this pointer can never skip the answer. Without that sentence it's a guess; with it, it's a proof sketch."
+  },
+  "trackOpen": [
+   "Let me clarify the input first — size, sorted or not, duplicates, and what exactly we return — then I'll give you the brute force and optimize from there.",
+   "I'll start with the naive approach and its complexity, because naming why it's too slow points straight at the optimization.",
+   "First the contract and a small example, then the approach, then complexity and edge cases."
+  ]
+ },
+ "track": "DSA"
+}

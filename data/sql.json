@@ -1,0 +1,1512 @@
+{
+ "track": "SQL",
+ "generator": {
+  "followUps": [
+   "What if the table is a hundred times bigger? — talk pruning, clustering on real filters, and approximate distinct (HyperLogLog) where exactness isn't required.",
+   "How do you know it's right? — reconcile counts/sums against the source, sample the edge cases, check NULL and duplicate behavior explicitly.",
+   "What if there are ties / NULL keys / duplicates? — name the deterministic tie-breaker and the NULL policy instead of hoping they don't occur."
+  ],
+  "topicTalk": {
+   "SQL:Aggregation": "With aggregation I'm always checking three things out loud: the grouping column is selected as well as grouped, row filters live in WHERE while group filters live in HAVING, and I know what each aggregate does with NULLs — COUNT(*) counts rows, COUNT(col) skips NULLs, SUM over no rows is NULL, not zero.",
+   "SQL:Analytics SQL": "Analytics SQL narration: grain first, then the metric definition in words — numerator, denominator, who is excluded and why — because most wrong analytics answers are definition errors wearing correct syntax.",
+   "SQL:CASE & NULLs": "NULL logic is three-valued and it bites silently: comparisons with NULL are neither true nor false, arithmetic with NULL is NULL, and CASE branches need an explicit ELSE decision. I'd say each of those out loud rather than letting the query imply them.",
+   "SQL:Data quality": "This is reconciliation thinking: counts and sums that must tie between two places, samples of the disagreements, and a stated tolerance policy. It's the same gate discipline as the delivery pipelines — prove agreement numerically, don't eyeball it.",
+   "SQL:Dates": "Dates are where I get pedantic on purpose: event time versus ingestion time, timezone at the boundary, and whether the range is inclusive — half-open intervals, >= start and < end, avoid the whole class of end-of-day bugs.",
+   "SQL:Joins": "For joins I narrate the row-count question: can this join multiply rows, can it drop rows I need to keep, and what happens to unmatched rows on each side? That's what chooses inner versus left versus anti-join, and it's the fan-out check I'd run in a real pipeline before trusting any total.",
+   "SQL:Snowflake": "On Snowflake specifically I'm thinking about what gets scanned and pruned: typed columns prune, expressions over VARIANT don't, and warehouse size is the last lever, not the first — that ordering is exactly what the claims pipeline taught me at 250 GB a day.",
+   "SQL:Subqueries & CTEs": "I reach for CTEs to name each stage of the reasoning — dedupe, then aggregate, then filter — the same stage discipline as a pipeline. If a CTE is referenced twice or materialization matters, I'd say so explicitly instead of assuming the optimizer's choice.",
+   "SQL:Window functions": "Window functions are where I slow down and name the partition, the ordering, and the tie-breaker separately — most window bugs are a missing tie-breaker or a frame that defaults to something you didn't intend. I'd also say why this isn't a GROUP BY: I need row-level detail kept alongside the aggregate."
+  },
+  "trackOpen": [
+   "Let me restate what we're producing before I write anything, because in SQL most wrong answers are right queries for the wrong grain.",
+   "First I want to pin down the output: one row per what, and what happens with NULLs, duplicates, and ties — those three decide the shape of the query.",
+   "I'll talk through the grain and the edge cases first, then write it — the query itself is usually the short part."
+  ]
+ },
+ "exercises": [
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "status appears in both SELECT and GROUP BY",
+    "Aggregates aliased exactly claim_count / total_amount",
+    "No stray columns in SELECT"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Every non-aggregated column in the SELECT must appear in GROUP BY — including the one you grouped by.",
+   "id": "sql-groupby-select",
+   "level": 1,
+   "minutes": 5,
+   "prompt": "From claims, return total amount and claim count by status, sorted by total descending. This one targets the module-1 weakness directly.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT status, COUNT(*) AS claim_count, SUM(amount) AS total_amount FROM claims GROUP BY status;",
+   "tags": [
+    "group-by",
+    "module-1-weakness"
+   ],
+   "title": "Total and count of claims by status",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "status filter in WHERE, not HAVING",
+    "Aggregate condition in HAVING",
+    "provider_id selected and grouped"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "WHERE filters rows before grouping; HAVING filters groups after aggregation. status = 'paid' is a row filter.",
+   "id": "sql-having-vs-where",
+   "level": 1,
+   "minutes": 5,
+   "prompt": "Total paid amount per provider, only for providers with more than $10,000 in paid claims. State in words why the paid filter and the >$10,000 filter live in different clauses.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT provider_id, SUM(amount) AS total_paid FROM claims WHERE status = 'paid' GROUP BY provider_id HAVING SUM(amount) > 10000;",
+   "tags": [
+    "having",
+    "where",
+    "module-1-weakness"
+   ],
+   "title": "HAVING vs WHERE: paid totals above $10,000",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "Join key provider_id on both sides",
+    "status filter present",
+    "Columns qualified with aliases"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Inner join is fine here: a paid claim with no matching provider should not appear. Qualify ambiguous columns.",
+   "id": "sql-join-paid",
+   "level": 1,
+   "minutes": 5,
+   "prompt": "Return claim_id, amount, and provider_name for paid claims only. Watch the details that tripped you in Module 1.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT c.claim_id, c.amount, p.provider_name FROM claims c JOIN providers p ON p.provider_id = c.provider_id WHERE c.status = 'paid';",
+   "tags": [
+    "joins",
+    "module-1"
+   ],
+   "title": "Join paid claims to provider names",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "LEFT JOIN from providers",
+    "COALESCE(SUM(...), 0)",
+    "Both provider columns in GROUP BY (or grouped by PK where the dialect allows)"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "LEFT JOIN keeps every provider. SUM over no rows is NULL — wrap it. Careful: a WHERE on claims columns would silently turn this back into an inner join.",
+   "id": "sql-left-join-total",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Every provider, even one with no claims, with total claim amount. NULL totals must show as 0. What would break if you filtered on a claims column in WHERE?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT p.provider_id, p.provider_name, COALESCE(SUM(c.amount), 0) AS total_amount FROM providers p LEFT JOIN claims c ON c.provider_id = p.provider_id GROUP BY p.provider_id, p.provider_name;",
+   "tags": [
+    "joins",
+    "left-join",
+    "module-1"
+   ],
+   "title": "Left join: all providers, even with no claims",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "Anti-join pattern correct",
+    "Can explain the NOT IN + NULL trap",
+    "Tests a non-nullable claims column for IS NULL"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "LEFT JOIN ... IS NULL, or NOT EXISTS. NOT IN is the trap: one NULL provider_id in claims makes it return nothing.",
+   "id": "sql-anti-join",
+   "level": 1,
+   "minutes": 5,
+   "prompt": "Providers with zero claims. Write it two ways and explain why NOT IN with NULLs is a trap.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT p.* FROM providers p LEFT JOIN claims c ON c.provider_id = p.provider_id WHERE c.claim_id IS NULL;\n-- or --\nSELECT p.* FROM providers p WHERE NOT EXISTS (SELECT 1 FROM claims c WHERE c.provider_id = p.provider_id);",
+   "tags": [
+    "joins",
+    "anti-join",
+    "module-1"
+   ],
+   "title": "Anti-join: providers with no claims at all",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Conditional distinct via CASE + NULL",
+    "Knows COUNT(DISTINCT col) skips NULLs",
+    "At scale: approx distinct (HLL) as a follow-up"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "COUNT(DISTINCT CASE WHEN status='paid' THEN patient_id END) — the CASE yields NULL for unpaid rows, and COUNT ignores NULLs. That is the trick working for you.",
+   "id": "sql-count-distinct",
+   "level": 2,
+   "minutes": 7,
+   "prompt": "Per provider: claim count, distinct patients, distinct paid patients. What happens if you COUNT(DISTINCT patient_id) without the CASE?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT provider_id, COUNT(*) AS claim_count, COUNT(DISTINCT patient_id) AS patients, COUNT(DISTINCT CASE WHEN status = 'paid' THEN patient_id END) AS paid_patients FROM claims GROUP BY provider_id;",
+   "tags": [
+    "aggregation",
+    "count-distinct"
+   ],
+   "title": "COUNT DISTINCT: unique patients, paid patients",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Partition by patient, order by date desc",
+    "Tie-breaker named (claim_id)",
+    "QUALIFY or subquery filter, not HAVING"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "ROW_NUMBER() OVER (PARTITION BY patient_id ORDER BY encounter_date DESC, claim_id DESC), filter = 1. Snowflake: QUALIFY does it in one step.",
+   "id": "sql-latest-per-group",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "One row per patient — their most recent claim. Tie-break by claim_id. Snowflake QUALIFY or subquery?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT * FROM claims QUALIFY ROW_NUMBER() OVER (PARTITION BY patient_id ORDER BY encounter_date DESC, claim_id DESC) = 1;",
+   "tags": [
+    "window-functions",
+    "row-number"
+   ],
+   "title": "Latest claim per patient",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Gap > 30 breaks; exactly 30 stays in session",
+    "Running SUM of flag = session id, explicit ROWS frame",
+    "Late/out-of-order events: state event_time vs ingested_at ordering and rerun story"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Three passes: LAG for previous event, flag new sessions, running SUM of the flag is the session id. Then aggregate.",
+   "id": "sql-sessionization",
+   "level": 3,
+   "minutes": 15,
+   "prompt": "Split each user's playback events into sessions (new session after a 30-minute gap) and report session length, event count, and titles per session. This is the Netflix-style SQL that shows up in top-tier loops.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH ordered AS (SELECT user_id, event_time, title_id, LAG(event_time) OVER (PARTITION BY user_id ORDER BY event_time) AS prev_time FROM playback_events), flagged AS (SELECT *, CASE WHEN prev_time IS NULL OR DATEDIFF('minute', prev_time, event_time) > 30 THEN 1 ELSE 0 END AS is_new_session FROM ordered), sessions AS (SELECT *, SUM(is_new_session) OVER (PARTITION BY user_id ORDER BY event_time ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS session_id FROM flagged) SELECT user_id, session_id, MIN(event_time) AS session_start, MAX(event_time) AS session_end, DATEDIFF('minute', MIN(event_time), MAX(event_time)) AS session_minutes, COUNT(*) AS events_in_session, COUNT(DISTINCT title_id) AS titles_watched FROM sessions GROUP BY user_id, session_id ORDER BY user_id, session_start;",
+   "tags": [
+    "window-functions",
+    "sessionization",
+    "top-tier"
+   ],
+   "title": "Sessionization: 30-minute gaps in playback",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Partition by event_id only",
+    "Latest vs earliest stated as a choice, with a reason",
+    "No event_id? Fall back to natural key (user, title, time, type)"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "ROW_NUMBER partitioned by event_id, ordered by ingested_at DESC. This dedupe is what makes an at-least-once pipeline safe to rerun.",
+   "id": "sql-dedup-qualify",
+   "level": 2,
+   "minutes": 7,
+   "prompt": "At-least-once delivery duplicated rows. Keep the latest ingested copy per event_id. What would you do if there were no event_id?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT event_id, user_id, title_id, event_time, event_type FROM playback_events QUALIFY ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY ingested_at DESC) = 1;",
+   "tags": [
+    "dedup",
+    "idempotency"
+   ],
+   "title": "Dedupe: keep latest ingested event per event_id",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Aggregates before ranking",
+    "ROW_NUMBER vs RANK tie behavior stated",
+    "Window over aggregate is legal because windows run after GROUP BY"
+   ],
+   "context": "title_watch_daily(country, title_id, watch_minutes)",
+   "followUp": null,
+   "hint": "Aggregate first, then ROW_NUMBER over the aggregate. ROW_NUMBER cuts ties arbitrarily; RANK keeps all ties and can return more than 3.",
+   "id": "sql-top-n",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Top 3 titles by watch minutes in each country. ROW_NUMBER or RANK — what changes with ties?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT country, title_id, watch_minutes FROM (SELECT country, title_id, SUM(watch_minutes) AS watch_minutes, ROW_NUMBER() OVER (PARTITION BY country ORDER BY SUM(watch_minutes) DESC, title_id ASC) AS rn FROM title_watch_daily GROUP BY country, title_id) WHERE rn <= 3;",
+   "tags": [
+    "window-functions",
+    "top-n"
+   ],
+   "title": "Top 3 titles per country",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Daily aggregate before the window",
+    "Names the missing-day problem unprompted",
+    "Date spine + LEFT JOIN + COALESCE as the fix"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Aggregate to one row per day first. RANGE vs ROWS: ROWS 6 PRECEDING assumes no missing days — a gap silently stretches the window. Fix with a date spine.",
+   "id": "sql-rolling-window",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Daily paid amount plus its 7-day rolling sum. What breaks if a day has no claims at all?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH daily AS (SELECT encounter_date AS day, SUM(amount) AS paid_amount FROM claims WHERE status = 'paid' GROUP BY encounter_date) SELECT day, paid_amount, SUM(paid_amount) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS rolling_7d FROM daily ORDER BY day;",
+   "tags": [
+    "window-functions",
+    "rolling"
+   ],
+   "title": "7-day rolling paid amount",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Names grain change as the root cause",
+    "COUNT(DISTINCT) alone does not fix SUM",
+    "Pre-aggregation to a common grain is the general fix"
+   ],
+   "context": "claims(claim_id, provider_id, amount)\nclaim_services(claim_id, service_code, amount)  -- many rows per claim",
+   "followUp": null,
+   "hint": "The join multiplies each claim row once per service — grain changed under the aggregates. Pre-aggregate services to claim grain, or COUNT(DISTINCT claim_id) (fixes count, not the sum).",
+   "id": "sql-fanout",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "A query joins claims to claim_services and sums amounts. The total is wrong — why? Show the fix, and state what COUNT(DISTINCT) does and does not rescue.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "-- Fix: aggregate to claim grain before joining\nWITH svc AS (SELECT claim_id, SUM(amount) AS service_total, COUNT(*) AS service_count FROM claim_services GROUP BY claim_id) SELECT COUNT(*) AS claim_count, SUM(c.amount) AS claim_total, SUM(s.service_total) AS service_total FROM claims c LEFT JOIN svc s ON s.claim_id = c.claim_id;",
+   "tags": [
+    "joins",
+    "grain",
+    "fan-out"
+   ],
+   "title": "Fan-out: the claim-services join trap",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "CASE inside SUM, ELSE 0 for counts",
+    "provider_id selected and grouped",
+    "Knows PIVOT needs known values up front"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "SUM(CASE WHEN status='paid' THEN 1 ELSE 0 END). For amounts, SUM(CASE WHEN ... THEN amount ELSE 0 END) — decide 0 vs NULL deliberately.",
+   "id": "sql-conditional-agg",
+   "level": 2,
+   "minutes": 7,
+   "prompt": "One row per provider: count of paid, denied, and pending claims, plus paid amount. No PIVOT allowed — do it with CASE.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT provider_id, SUM(CASE WHEN status = 'paid' THEN 1 ELSE 0 END) AS paid_count, SUM(CASE WHEN status = 'denied' THEN 1 ELSE 0 END) AS denied_count, SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_count, SUM(CASE WHEN status = 'paid' THEN amount ELSE 0 END) AS paid_amount FROM claims GROUP BY provider_id;",
+   "tags": [
+    "aggregation",
+    "pivot"
+   ],
+   "title": "Conditional aggregation: paid/denied/pending counts",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Correct nested path syntax with casts",
+    "Missing field → NULL, needs not_null tests",
+    "Story told with real numbers: 80 → 250 GB/day, 60 → 15 min"
+   ],
+   "context": "RAW_CLAIMS(payload VARIANT), e.g. {\"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": {\"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": {\"id\": \"PROV-789\"}, \"patient\": {\"id\": \"PAT-012\"}}, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ]}",
+   "followUp": null,
+   "hint": "payload:encounter:provider:id::string. A missing field yields NULL, not an error — say what that means for data-quality checks downstream.",
+   "id": "sql-variant-extract",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "From RAW_CLAIMS(payload VARIANT), build a typed staging table: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Say it with your real numbers: 80→250 GB/day, 60→15 min.",
+   "script": {
+    "close": "The result on that pipeline: the key query went from roughly 60 minutes to about 15, even as volume tripled from 80 to 250 GB a day. If you want, I can talk about what I'd do at the next 5x — clustering on the filter columns and incremental merges instead of rebuilds.",
+    "open": "This is actually a problem I've lived. We had healthcare claims landing in Snowflake as a VARIANT payload — nested JSON, encounter inside the claim, provider and patient inside the encounter, a services array on the side. As volume grew from about 80 to 250 GB a day, every downstream query was re-parsing that JSON to get at the same handful of fields. So the fix I'd write here is the one we shipped: extract once, in staging, into typed columns, and let everything downstream read plain columns.",
+    "talk": [
+     "The syntax is just path navigation with a cast at the end — payload:encounter:provider:id::string. The cast matters: without it you're carrying VARIANT values around and every comparison and join downstream pays for it. I'd name the columns exactly what they are — claim_id, encounter_id, encounter_date, provider_id, patient_id, status — so the staging table reads like a normal table, because that's the point.",
+     "One behavior I'd call out unprompted: if a field is missing in the JSON, Snowflake gives you NULL, not an error. That's convenient and dangerous at the same time — a source change that renames a field silently turns a column to NULLs instead of failing loudly. So the staging model needs not_null tests on the keys, and that's exactly the kind of thing dbt tests on staging are for.",
+     "Why extract once instead of parsing in each query? Three reasons. Cost: you parse 250 GB of JSON once instead of once per query per consumer. Pruning: typed columns in a columnar table can be scanned selectively; a path expression inside a VARIANT can't be pruned the same way. And consistency: one place defines what provider_id means, instead of fifteen queries each writing the path slightly differently."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "CREATE TABLE stg_claims AS SELECT payload:claim_id::string AS claim_id, payload:encounter:encounter_id::string AS encounter_id, payload:encounter:date::date AS encounter_date, payload:encounter:provider:id::string AS provider_id, payload:encounter:patient:id::string AS patient_id, payload:status::string AS status FROM RAW_CLAIMS;",
+   "tags": [
+    "snowflake",
+    "variant",
+    "your-work"
+   ],
+   "title": "Extract typed staging columns from VARIANT",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Parse-per-row cost named",
+    "No pruning on VARIANT paths vs typed columns",
+    "GROUP BY 1 replaced with the named column"
+   ],
+   "context": "SELECT payload:encounter:patient:id::string AS patient_id, COUNT(*) FROM RAW_CLAIMS WHERE payload:status::string = 'paid' GROUP BY 1;",
+   "followUp": null,
+   "hint": "Every row's JSON is parsed to evaluate the filter and the group key; nothing can be pruned. Typed staging columns scan only what they need.",
+   "id": "sql-variant-slow",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "This query runs against raw VARIANT and is slow at 250 GB/day. Explain exactly why, then rewrite it against the staging table you built in the previous exercise.",
+   "script": {
+    "close": "So my rule of thumb: VARIANT is a landing format, not a query format. Parse at the boundary, once, and pay for it once.",
+    "open": "I recognize this query — it's the before picture from my claims pipeline. It looks harmless: count paid claims per patient. But look at where the work happens: payload:status::string = 'paid' in the WHERE, and payload:encounter:patient:id::string as the group key. At 250 GB a day, that means Snowflake is parsing every row's JSON just to decide whether the row qualifies, and parsing it again to bucket it.",
+    "talk": [
+     "Nothing can be pruned here. The filter isn't on a stored column, it's on an expression computed from a blob, so the engine can't skip micro-partitions based on status or patient — it has to open everything. That's the whole cost story: parse-per-row, per query, forever.",
+     "The rewrite is boring on purpose, because we already did the work upstream: extract once into a typed staging table, and this becomes a three-line query against real columns. I'd also replace GROUP BY 1 with GROUP BY patient_id — positional grouping is a readability trap; the next person edits the SELECT list and silently groups by something else.",
+     "And to be precise about the claim: the staging extraction is what took our key query from about 60 minutes to about 15 while volume grew 80 to 250 GB a day. This little query is the same disease in miniature."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "SELECT patient_id, COUNT(*) AS claim_count FROM stg_claims WHERE status = 'paid' GROUP BY patient_id;",
+   "tags": [
+    "snowflake",
+    "variant",
+    "performance",
+    "your-work"
+   ],
+   "title": "Spot the slow VARIANT query — and rewrite it",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Join + CASE flag + mismatch sample",
+    "Checks types/precision before logic",
+    "Also checks row counts both sides (missing ids, not just differing amounts)"
+   ],
+   "context": "model_a(transaction_id, amount)  -- DECIMAL(10,2)\nmodel_b(transaction_id, amount)  -- FLOAT",
+   "followUp": null,
+   "hint": "Join on transaction_id, CASE to flag mismatches, count and sample them. Root cause on record: rounding/precision/scale — DECIMAL(10,2) vs FLOAT rounded differently.",
+   "id": "sql-amount-mismatch",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Two models should agree on amount per transaction. Join them, flag mismatches with a CASE, count and sample the disagreements. Root cause on record: DECIMAL(10,2) vs FLOAT.",
+   "script": {
+    "close": "The prevention is a mechanism, not 'be careful': money is DECIMAL end to end, type contracts at the model boundary, and a reconciliation check in the validation gate before delivery — which is the same count-at-every-stage pattern I can describe from the DAG Factory work.",
+    "open": "This one is a real incident from a client delivery — Airflow pipeline, two models that were supposed to agree on amount per transaction, and they didn't. Let me walk it the way I actually investigated it, because the order matters: first prove where they disagree, then decide whether it's the source data or the transformation.",
+    "talk": [
+     "Step one is the comparison itself: join both models on transaction_id, CASE-flag match versus mismatch, and get a count and a sample of the mismatches. Not just 'they disagree' — how many, by how much, and is there a pattern in the size of the differences. Tiny differences in the last cent smell like rounding; whole missing transactions smell like a join or filter problem.",
+     "Step two, and this is the part I'd emphasize: check row counts on both sides too, not just differing amounts. An inner join hides the ids that exist on only one side, and those are a completely different bug class — filter/dedup/late-row handling — than amounts that differ.",
+     "Then source versus transformation. In our case the source data was fine; the transformation side had a type mismatch — one model carried amount as DECIMAL(10,2), the other as FLOAT. Float can't represent most cent values exactly, so the two sides rounded differently and amounts disagreed by a cent here and there. Rounding, precision, scale — that was the root cause, not business logic."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "SELECT a.transaction_id, a.amount AS amount_a, b.amount AS amount_b, CASE WHEN a.amount = b.amount THEN 'match' ELSE 'mismatch' END AS flag FROM model_a a JOIN model_b b ON b.transaction_id = a.transaction_id WHERE a.amount <> b.amount;",
+   "tags": [
+    "reconciliation",
+    "data-quality",
+    "your-work"
+   ],
+   "title": "Reconcile amounts: find mismatches between two models",
+   "topic": "Data quality",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Your work",
+   "checks": [
+    "Dedupe latest-per-key before merge",
+    "Stale-change guard on updated_at",
+    "Deletes flagged, and rerun of the same batch is a no-op"
+   ],
+   "context": "changes(id, payload..., updated_at, is_delete)  -- landed CDC batch, may contain the same id several times\ntarget(id, payload..., updated_at, is_deleted)",
+   "followUp": null,
+   "hint": "Dedupe by key keeping latest (QUALIFY ROW_NUMBER), then MERGE ... WHEN MATCHED / WHEN NOT MATCHED. Guard against applying an older change over a newer row.",
+   "id": "sql-cdc-merge",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "A landed CDC batch may contain the same id several times. Dedupe to latest per key, then MERGE into the target with a staleness guard, flagging deletes. Rerunning the batch must be a no-op.",
+   "script": {
+    "close": "So the one-sentence version: land, dedupe to latest-per-key, merge with a staleness guard, flag deletes — and the rerun-safety falls out of the merge semantics.",
+    "open": "This is the CDC pattern from my Fivetran and dbt work, so let me narrate it in the order it actually runs: land the changes, dedupe by key keeping the latest, merge inserts and updates, and flag deletes rather than physically deleting. Four stages, and each one exists because of a specific way this goes wrong.",
+    "talk": [
+     "Stage one and two: the landed batch can contain the same id several times — a record updated three times between syncs arrives as three change rows. If you merge that directly, you're applying stale states in arbitrary order. So first I dedupe: ROW_NUMBER partitioned by id, ordered by updated_at descending, keep row 1. QUALIFY does that in one step in Snowflake.",
+     "Stage three is the MERGE itself: matched rows update, unmatched rows insert. But the guard I'd call out is the updated_at comparison on the matched branch — only apply the change if it's newer than what's already in the target. Without that, a replayed or out-of-order batch can roll a row backwards.",
+     "Stage four: deletes are flagged, is_deleted, not physically removed. Downstream consumers and audits usually need to know a record existed and was deleted, and a flag is reversible in a way a DELETE is not. And because the whole thing is a merge keyed on id with that staleness guard, rerunning the same batch is a no-op — that idempotency is what makes retries and backfills safe."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "WITH deduped AS (SELECT * FROM changes QUALIFY ROW_NUMBER() OVER (PARTITION BY id ORDER BY updated_at DESC) = 1) MERGE INTO target t USING deduped c ON t.id = c.id WHEN MATCHED AND c.updated_at > t.updated_at THEN UPDATE SET t.updated_at = c.updated_at, t.is_deleted = c.is_delete WHEN NOT MATCHED THEN INSERT (id, updated_at, is_deleted) VALUES (c.id, c.updated_at, c.is_delete);",
+   "tags": [
+    "cdc",
+    "merge",
+    "idempotency",
+    "your-work"
+   ],
+   "title": "CDC merge: land, dedupe, merge, flag deletes",
+   "topic": "Pipelines in SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Spine generated, claims LEFT JOINed onto it",
+    "COUNT(c.claim_id) not COUNT(*)",
+    "Same spine fixes rolling-window gaps"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "GROUP BY only emits days that exist in the data. Generate the calendar, LEFT JOIN claims onto it, COUNT(c.claim_id) so empty days count 0 — COUNT(*) would count the spine row itself.",
+   "id": "sql-date-spine",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Count claims per day in January 2026, including days with zero claims. Why does COUNT(*) give the wrong answer on a spine join?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH days AS (SELECT DATEADD(day, SEQ4(), '2026-01-01'::date) AS day FROM TABLE(GENERATOR(ROWCOUNT => 31))) SELECT d.day, COUNT(c.claim_id) AS claim_count FROM days d LEFT JOIN claims c ON c.encounter_date = d.day GROUP BY d.day ORDER BY d.day;",
+   "tags": [
+    "date-spine",
+    "left-join"
+   ],
+   "title": "Date spine: count claims per day, including zero days",
+   "topic": "Dates",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Boundary values (100, 1000) land in the stated band",
+    "NULL handled explicitly, not by accident",
+    "Band order is numeric, not alphabetical"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "CASE evaluates top-down; first match wins. NULL amount fails every comparison and falls to ELSE — give it its own WHEN amount IS NULL branch if it should not hide in a band. Order by MIN(amount) or a band rank, not the label.",
+   "id": "sql-case-buckets",
+   "level": 1,
+   "minutes": 6,
+   "prompt": "Bucket paid claims into amount bands (<100, 100-999, 1000+) and count per band. Handle NULL amounts explicitly and order bands numerically, not alphabetically.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT CASE WHEN amount IS NULL THEN 'unknown' WHEN amount < 100 THEN '<100' WHEN amount < 1000 THEN '100-999' ELSE '1000+' END AS band, COUNT(*) AS claim_count FROM claims WHERE status = 'paid' GROUP BY 1 ORDER BY MIN(amount) NULLS LAST;",
+   "tags": [
+    "case",
+    "bucketing"
+   ],
+   "title": "CASE buckets: amount bands",
+   "topic": "CASE & NULLs",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "NULLIF guards the denominator",
+    "Decimal multiplication avoids integer division",
+    "Can state: aggregates skip NULLs, arithmetic propagates them"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Anything + NULL is NULL; NULL = NULL is not true (use IS NULL). NULLIF(denominator, 0) turns divide-by-zero into NULL. Integer division truncates in some dialects — cast or multiply by 100.0.",
+   "id": "sql-null-arithmetic",
+   "level": 1,
+   "minutes": 6,
+   "prompt": "Denial rate per provider as a percentage. Guard divide-by-zero, avoid integer division, and state what aggregates do with NULLs vs what arithmetic does.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT provider_id, COUNT(*) AS total, SUM(CASE WHEN status = 'denied' THEN 1 ELSE 0 END) AS denied, 100.0 * SUM(CASE WHEN status = 'denied' THEN 1 ELSE 0 END) / NULLIF(COUNT(*), 0) AS denial_rate_pct FROM claims GROUP BY provider_id;",
+   "tags": [
+    "null",
+    "coalesce",
+    "nullif"
+   ],
+   "title": "NULL arithmetic: denial rate per provider",
+   "topic": "CASE & NULLs",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Equivalence stated correctly",
+    "DISTINCT-as-bandage named",
+    "Knows DISTINCT applies to the whole row, not one column"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "SELECT DISTINCT a,b and GROUP BY a,b return the same rows. DISTINCT after a fan-out join masks duplicated grain instead of fixing it; the count downstream is still wrong.",
+   "id": "sql-distinct-vs-groupby",
+   "level": 1,
+   "minutes": 5,
+   "prompt": "Show that SELECT DISTINCT provider_id, status equals GROUP BY on the same columns — then explain when DISTINCT after a join is a bandage over a grain problem.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT DISTINCT provider_id, status FROM claims;\n-- equivalent: SELECT provider_id, status FROM claims GROUP BY provider_id, status;\n-- DISTINCT is a smell when it appears after a join to \"fix\" duplicates: fix the grain instead.",
+   "tags": [
+    "distinct",
+    "group-by"
+   ],
+   "title": "DISTINCT vs GROUP BY: same rows, different smell",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Inequality on ids prevents self/mirror pairs",
+    "Aliases qualify every column",
+    "Blow-up risk: heavy patients produce O(k^2) pairs"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Join claims to itself on patient_id with c1.claim_id < c2.claim_id — that kills self-pairs and mirror pairs in one condition. Date gap via DATEDIFF between 0 and 30, or ABS if order should not matter.",
+   "id": "sql-self-join",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Find pairs of claims for the same patient within 30 days of each other. Avoid self-pairs and mirror pairs; watch the blow-up on heavy patients.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT c1.patient_id, c1.claim_id AS claim_a, c1.encounter_date AS date_a, c2.claim_id AS claim_b, c2.encounter_date AS date_b FROM claims c1 JOIN claims c2 ON c2.patient_id = c1.patient_id AND c1.claim_id < c2.claim_id WHERE ABS(DATEDIFF('day', c1.encounter_date, c2.encounter_date)) <= 30;",
+   "tags": [
+    "joins",
+    "self-join"
+   ],
+   "title": "Self-join: repeat claims within 30 days",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Duplicate key multiplication counted",
+    "NULL-key behavior explained",
+    "Unmatched-side NULL placement correct per join type"
+   ],
+   "context": "A(id): 1, 2, 3, NULL    B(id): 2, 3, 3, 4",
+   "followUp": null,
+   "hint": "Matches: 2→1 row, 3→2 rows (duplicated in B) = 3 inner rows. LEFT adds unmatched A rows (1 and NULL) = 5. RIGHT adds unmatched B row (4) = 4. FULL = 6. CROSS = 4×4 = 16. NULL never equals NULL in a join condition.",
+   "id": "sql-join-types-drill",
+   "level": 1,
+   "minutes": 7,
+   "prompt": "Given the tiny tables, predict the row count for INNER, LEFT, RIGHT, FULL, and CROSS joins, and say where the NULL row lands.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "INNER: 3   (2, 3, 3)\nLEFT:  5   (inner + A=1, A=NULL with NULL B columns)\nRIGHT: 4   (inner + B=4 with NULL A columns)\nFULL:  6   (inner + both sides' unmatched)\nCROSS: 16  (every combination)\nNULL id matches nothing: NULL = NULL is UNKNOWN, not TRUE.",
+   "tags": [
+    "joins",
+    "null"
+   ],
+   "title": "Join types drill: count the rows",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Module 1",
+   "checks": [
+    "Logical order recited correctly",
+    "Explains alias works in ORDER BY but not WHERE",
+    "Window functions after GROUP BY/HAVING"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "FROM/JOIN → WHERE → GROUP BY → HAVING → window functions → SELECT → DISTINCT → ORDER BY → LIMIT. WHERE runs before SELECT aliases exist; ORDER BY runs after, so aliases work there.",
+   "id": "sql-order-of-operations",
+   "level": 1,
+   "minutes": 6,
+   "prompt": "A query filters on a SELECT alias in WHERE and fails. Fix it two ways, then recite the logical order of SQL execution.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "-- Fix 1: repeat the expression\nSELECT amount * 2 AS double_amount FROM claims WHERE amount * 2 > 100;\n-- Fix 2: subquery/CTE, filter outside\nWITH x AS (SELECT amount * 2 AS double_amount FROM claims) SELECT * FROM x WHERE double_amount > 100;\n-- Order: FROM, WHERE, GROUP BY, HAVING, windows/QUALIFY, SELECT, DISTINCT, ORDER BY, LIMIT",
+   "tags": [
+    "fundamentals",
+    "module-1-weakness"
+   ],
+   "title": "Order of operations: why aliases fail in WHERE",
+   "topic": "Fundamentals",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both versions correct",
+    "Filter outside the window subquery (or QUALIFY)",
+    "EXISTS for semi-join existence checks, not value comparison"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Window: AVG(amount) OVER (PARTITION BY provider_id) in a subquery, filter outside. Correlated subquery re-runs conceptually per row; optimizers may decorrelate, but the window version states intent better.",
+   "id": "sql-correlated-subquery",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Claims above their provider's average amount. Write both the correlated-subquery version and the window version, and say which you would ship.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT * FROM (SELECT *, AVG(amount) OVER (PARTITION BY provider_id) AS provider_avg FROM claims) WHERE amount > provider_avg;\n-- correlated equivalent:\nSELECT * FROM claims c WHERE c.amount > (SELECT AVG(amount) FROM claims WHERE provider_id = c.provider_id);",
+   "tags": [
+    "subqueries",
+    "window-functions"
+   ],
+   "title": "Correlated subquery vs window: above provider average",
+   "topic": "Subqueries & CTEs",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Cost difference named (dedupe pass)",
+    "Legit-duplicate loss risk",
+    "Explicit key dedupe preferred"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "UNION dedupes the whole result (sort/hash, expensive) and can delete real duplicate claims. UNION ALL just concatenates. Dedupe deliberately on a key (event_id/claim_id keep-latest), not as a side effect of stacking.",
+   "id": "sql-union-vs-union-all",
+   "level": 1,
+   "minutes": 6,
+   "prompt": "Stack January and February claim tables. Which operator, and why does the other one cost more and risk deleting real duplicates?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT * FROM claims_jan UNION ALL SELECT * FROM claims_feb;\n-- UNION would pay a full dedupe and might drop genuine identical claims. Key-based dedupe is a separate, explicit step with a stated keep rule.",
+   "tags": [
+    "union",
+    "dedup"
+   ],
+   "title": "UNION vs UNION ALL: stacking monthly claims",
+   "topic": "Set operations",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Both directions checked",
+    "Join for value comparison",
+    "NULL amounts: <> misses NULL vs value — use IS DISTINCT FROM"
+   ],
+   "context": "source_claims(claim_id, amount)   warehouse_claims(claim_id, amount)",
+   "followUp": null,
+   "hint": "EXCEPT on claim_id finds missing ids each direction. Amount mismatch needs a join + comparison (your transaction_id reconciliation pattern) — EXCEPT on full rows conflates missing with changed.",
+   "id": "sql-intersect-except",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Find claim ids missing in the warehouse and extra in the warehouse. Then find amounts that changed — and explain why EXCEPT on full rows is the wrong tool for that.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT claim_id FROM source_claims EXCEPT SELECT claim_id FROM warehouse_claims;      -- missing in WH\nSELECT claim_id FROM warehouse_claims EXCEPT SELECT claim_id FROM source_claims;         -- extra in WH\nSELECT s.claim_id, s.amount, w.amount FROM source_claims s JOIN warehouse_claims w ON w.claim_id = s.claim_id WHERE s.amount <> w.amount;                        -- changed amounts",
+   "tags": [
+    "set-operations",
+    "reconciliation"
+   ],
+   "title": "EXCEPT/INTERSECT: reconciliation by set operations",
+   "topic": "Set operations",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Peer behavior of RANGE explained",
+    "Explicit frame written, not defaulted",
+    "Aggregate-first for daily grain"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Default frame with ORDER BY is RANGE UNBOUNDED PRECEDING to CURRENT ROW — peers (same date) are included together, so same-date rows show the same total. ROWS counts physical rows, splitting peers arbitrarily without a tie-breaker.",
+   "id": "sql-window-frames",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Running daily total. The default frame with ORDER BY is RANGE — same-date rows share a total. Write the ROWS version, explain peers, and say when you would actually want RANGE.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "-- per-day running total: aggregate first, then window\nWITH daily AS (SELECT encounter_date, COALESCE(SUM(amount), 0) AS day_total FROM claims GROUP BY encounter_date) SELECT encounter_date, day_total, SUM(day_total) OVER (ORDER BY encounter_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_total FROM daily;\n-- RANGE default would group same-date peers together.",
+   "tags": [
+    "window-functions",
+    "frames",
+    "top-tier"
+   ],
+   "title": "Window frames: ROWS vs RANGE and the peer trap",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Rankings exact including gaps",
+    "Tie behavior drives choice",
+    "Second-highest-distinct solved without LIMIT offset hacks"
+   ],
+   "context": "Amounts: 100, 90, 90, 80",
+   "followUp": null,
+   "hint": "ROW_NUMBER: 1,2,3,4 (arbitrary among ties). RANK: 1,2,2,4 (gaps). DENSE_RANK: 1,2,2,3 (no gaps). Second-highest distinct = DENSE_RANK = 2, the classic interview trap.",
+   "id": "sql-rank-dense-row",
+   "level": 2,
+   "minutes": 7,
+   "prompt": "Given amounts 100, 90, 90, 80, write the three rankings and explain the gaps. Then: top 3 including ties, and second-highest distinct value.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "100: RN 1, RANK 1, DENSE 1\n 90: RN 2, RANK 2, DENSE 2\n 90: RN 3, RANK 2, DENSE 2\n 80: RN 4, RANK 4, DENSE 3\n(a) ROW_NUMBER + tie-breaker  (b) RANK <= 3\n(c) DENSE_RANK = 2 (or MAX where amount < MAX)",
+   "tags": [
+    "window-functions",
+    "ranking"
+   ],
+   "title": "ROW_NUMBER vs RANK vs DENSE_RANK",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Daily aggregate before LAG",
+    "NULLIF + NULL propagation handled",
+    "Missing-day caveat named"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "LAG over the daily aggregate. Percent change divides by LAG — NULLIF(...,0) guards zero; first row's LAG is NULL and propagates, which is honest. Missing days: LAG compares to the last present day, not yesterday — date spine fixes that.",
+   "id": "sql-lead-lag-change",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Daily paid amount plus previous day and percent change. Guard the divide-by-zero, handle the first row, and name the missing-day problem.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH daily AS (SELECT encounter_date AS day, SUM(amount) AS paid FROM claims WHERE status = 'paid' GROUP BY encounter_date) SELECT day, paid, LAG(paid) OVER (ORDER BY day) AS prev_paid, paid - LAG(paid) OVER (ORDER BY day) AS change, 100.0 * (paid - LAG(paid) OVER (ORDER BY day)) / NULLIF(LAG(paid) OVER (ORDER BY day), 0) AS pct_change FROM daily ORDER BY day;",
+   "tags": [
+    "window-functions",
+    "lag"
+   ],
+   "title": "LAG: day-over-day change in paid amount",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Exact vs approximate tradeoff with scale",
+    "NTILE distinguished from percentile values",
+    "Median vs mean skew argument ready"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "MEDIAN / PERCENTILE_CONT are exact but sort-heavy. APPROX_PERCENTILE (t-digest) trades bounded error for speed/memory. NTILE(4) buckets rows, it does not compute quartile values — different question.",
+   "id": "sql-percentiles",
+   "level": 3,
+   "minutes": 10,
+   "prompt": "Per provider: median amount, exact p95, and approximate p95. When do you choose APPROX_PERCENTILE, and what is NTILE really doing?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT provider_id, MEDIAN(amount) AS median_amount, PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY amount) AS p95, APPROX_PERCENTILE(amount, 0.95) AS p95_approx FROM claims GROUP BY provider_id;\n-- NTILE(4) OVER (ORDER BY amount): row buckets, not values.",
+   "tags": [
+    "percentile",
+    "approximation",
+    "top-tier"
+   ],
+   "title": "Percentiles: median, p95, and APPROX",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Default frame is the bug, named",
+    "Full frame for LAST_VALUE",
+    "Tie-breaker in window ORDER BY"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Default frame ends at CURRENT ROW (plus peers), so LAST_VALUE is just the current row. Fix: ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING, or use MAX(amount) style tricks / FIRST_VALUE with DESC order.",
+   "id": "sql-first-last-value",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "First and last claim amount per patient. Why is LAST_VALUE wrong with the default frame, and what is the fix?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT claim_id, patient_id, amount, FIRST_VALUE(amount) OVER w AS first_amount, LAST_VALUE(amount) OVER (PARTITION BY patient_id ORDER BY encounter_date, claim_id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS last_amount FROM claims WINDOW w AS (PARTITION BY patient_id ORDER BY encounter_date, claim_id);",
+   "tags": [
+    "window-functions",
+    "frames"
+   ],
+   "title": "FIRST_VALUE / LAST_VALUE: the frame trap",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Anchor + recursive member identified",
+    "Cycle guard present",
+    "UNION ALL vs UNION in recursion (dedupe cost/behavior)"
+   ],
+   "context": "org(employee_id, manager_id, name) -- manager_id NULL at the top",
+   "followUp": null,
+   "hint": "Anchor: roots (manager_id IS NULL) at depth 0. Recursive: join children to the CTE, depth+1, append to path. A cycle recurses forever unless you cap depth or track visited ids in the path.",
+   "id": "sql-recursive-cte",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Walk an org chart from the root, tracking depth and path. What stops infinite recursion on a cycle?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH RECURSIVE tree AS (SELECT employee_id, name, 0 AS depth, name AS path FROM org WHERE manager_id IS NULL UNION ALL SELECT o.employee_id, o.name, t.depth + 1, t.path || ' > ' || o.name FROM org o JOIN tree t ON o.manager_id = t.employee_id WHERE t.depth < 50 -- cycle guard) SELECT * FROM tree ORDER BY path;",
+   "tags": [
+    "cte",
+    "recursion",
+    "top-tier"
+   ],
+   "title": "Recursive CTE: org hierarchy with a cycle guard",
+   "topic": "Subqueries & CTEs",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "PIVOT value list must be static",
+    "Long vs wide tradeoff stated",
+    "Conditional aggregation fallback known"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "PIVOT needs the value list known up front; conditional aggregation composes with other aggregates and dynamic-ish logic. Long form is usually the warehouse-friendly shape; wide is for presentation.",
+   "id": "sql-pivot-unpivot",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Pivot claim counts by status per provider, then unpivot a wide monthly table. When is conditional aggregation the better tool?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT * FROM (SELECT provider_id, status FROM claims) PIVOT (COUNT(*) FOR status IN ('paid', 'denied', 'pending')) AS p (provider_id, paid_count, denied_count, pending_count);\n-- UNPIVOT: wide months to (provider_id, month, amount)\nSELECT * FROM monthly_wide UNPIVOT (amount FOR month IN (jan, feb, mar));",
+   "tags": [
+    "pivot",
+    "unpivot"
+   ],
+   "title": "PIVOT / UNPIVOT: wide vs long",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "LATERAL FLATTEN syntax correct",
+    "OUTER => TRUE decision explained",
+    "Post-flatten grain and fan-out risk named"
+   ],
+   "context": "RAW_CLAIMS(payload VARIANT), e.g. claim_id CLM-123, status paid, encounter encounter_id ENC-456 date 2026-01-15, services code 99213 amount 150.00",
+   "followUp": null,
+   "hint": "LATERAL FLATTEN(input => payload:services). OUTER => TRUE keeps claims with empty/missing arrays (NULL service columns) — the LEFT JOIN of flattening. Grain becomes per-service; claim-level measures must not be summed after this.",
+   "id": "sql-flatten-array",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "One row per service using LATERAL FLATTEN. Keep claims with empty arrays, and state the new grain before summing anything.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT c.payload:claim_id::string AS claim_id, s.value:code::string AS service_code, s.value:amount::number(12,2) AS amount FROM RAW_CLAIMS c, LATERAL FLATTEN(input => c.payload:services, OUTER => TRUE) s;",
+   "tags": [
+    "snowflake",
+    "flatten",
+    "variant"
+   ],
+   "title": "FLATTEN: explode the services array",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "TRY_ variants instead of hard casts on raw data",
+    "Failure counting, not silent NULLs",
+    "Staging is where parsing happens, once"
+   ],
+   "context": "raw_events(amount_text VARCHAR, event_date_text VARCHAR) -- some values are 'N/A', '', '2026-13-45'",
+   "followUp": null,
+   "hint": "TRY_TO_NUMBER / TRY_TO_DATE return NULL on failure instead of erroring. Count parse failures per column and alert on rate — silent NULLs are how totals quietly shrink.",
+   "id": "sql-try-cast",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Parse amount and date text with TRY_TO_NUMBER / TRY_TO_DATE, and count the failures per column. What do you do with the failure rate?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT TRY_TO_NUMBER(amount_text, 12, 2) AS amount, TRY_TO_DATE(event_date_text) AS event_date FROM raw_events;\nSELECT COUNT(*) AS rows_total, SUM(CASE WHEN amount_text IS NOT NULL AND amount_text <> '' AND TRY_TO_NUMBER(amount_text, 12, 2) IS NULL THEN 1 ELSE 0 END) AS amount_parse_failures, SUM(CASE WHEN event_date_text IS NOT NULL AND TRY_TO_DATE(event_date_text) IS NULL THEN 1 ELSE 0 END) AS date_parse_failures FROM raw_events;\n-- in practice: staging view + failure-rate check on these counts.",
+   "tags": [
+    "snowflake",
+    "data-quality",
+    "parsing"
+   ],
+   "title": "TRY_CAST: parse raw text without blowing up",
+   "topic": "Data quality",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Timezone conversion before truncation",
+    "DATEDIFF boundary semantics",
+    "DST: local days are 23/25 hours twice a year"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Convert timezone first, then truncate: DATE_TRUNC('day', CONVERT_TIMEZONE('UTC','America/Chicago',event_time)). DATEDIFF counts boundaries crossed, not elapsed time — 23:59 to 00:01 is 1 day by DATEDIFF, 2 minutes elapsed.",
+   "id": "sql-date-functions",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Daily active users by local day in America/Chicago. Convert timezone before truncating, and explain DATEDIFF's boundary-counting behavior.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT DATE_TRUNC('day', CONVERT_TIMEZONE('UTC', 'America/Chicago', event_time))::date AS local_day, COUNT(DISTINCT user_id) AS dau FROM playback_events GROUP BY 1 ORDER BY 1;\n-- DATEDIFF('day', '2026-01-01 23:59', '2026-01-02 00:01') = 1.",
+   "tags": [
+    "dates",
+    "timezone"
+   ],
+   "title": "Date functions: timezone, truncation, DATEDIFF",
+   "topic": "Dates",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Missing-part behavior handled",
+    "SPLIT_PART before REGEXP for delimiters",
+    "Parsing done once in staging, not per query"
+   ],
+   "context": "events(event_name) e.g. 'playback.start.hd', 'playback.pause', 'auth.login'",
+   "followUp": null,
+   "hint": "SPLIT_PART(name, '.', 1) etc.; missing parts return empty string in Snowflake — NULLIF them. Regex earns its keep for pattern validation/extraction, not simple delimiters.",
+   "id": "sql-string-parsing",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "Split dotted event names into category/action/quality. Handle missing parts, and say when regex earns its keep vs a delimiter split.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT event_name, SPLIT_PART(event_name, '.', 1) AS category, NULLIF(SPLIT_PART(event_name, '.', 2), '') AS action, NULLIF(SPLIT_PART(event_name, '.', 3), '') AS quality FROM events;",
+   "tags": [
+    "strings",
+    "parsing"
+   ],
+   "title": "String parsing: SPLIT_PART and regex",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Error quantified and disclosed",
+    "Mergeability across time windows",
+    "Exactness reserved for money/compliance"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "HLL keeps a small sketch, ~1-2% error, sketches merge across partitions/days (weekly uniques from daily sketches). Billing, compliance, reconciliation: exact. Product dashboards: approximate with disclosure.",
+   "id": "sql-approx-distinct",
+   "level": 3,
+   "minutes": 10,
+   "prompt": "Daily approximate vs exact unique viewers. Quantify the error, explain mergeability, and name where exactness is non-negotiable.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT DATE_TRUNC('day', event_time) AS day, APPROX_COUNT_DISTINCT(user_id) AS approx_viewers, COUNT(DISTINCT user_id) AS exact_viewers -- compare on a sample FROM playback_events GROUP BY 1;\n-- HLL: bounded error, mergeable sketches, tiny state.",
+   "tags": [
+    "approximation",
+    "hll",
+    "top-tier"
+   ],
+   "title": "APPROX_COUNT_DISTINCT: when error is acceptable",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Pruning mechanism, not 'index' language",
+    "Clustering key follows filter patterns + cardinality",
+    "Reclustering cost acknowledged"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Snowflake has no B-tree indexes; it prunes micro-partitions using min/max metadata. Clustering co-locates rows by key values (reclustering costs credits). Verify: query profile partitions scanned vs total.",
+   "id": "sql-clustering-pruning",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "A query scans nearly every micro-partition. Explain pruning, choose a clustering key, and say how you would verify it in the query profile.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "No indexes: pruning skips micro-partitions whose min/max metadata excludes the filter values. Cluster by the columns filters actually use: ALTER TABLE claims CLUSTER BY (encounter_date, provider_id); Costs: automatic reclustering credits; over-clustering a churning table wastes money. Verify: partitions scanned much less than partitions total in profile.",
+   "tags": [
+    "snowflake",
+    "clustering",
+    "performance",
+    "top-tier"
+   ],
+   "title": "Clustering and pruning: no indexes in Snowflake",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "All three clauses correct",
+    "Partial-load delete danger named",
+    "Change detection avoids no-op updates"
+   ],
+   "context": "target(provider_id, provider_name, region, updated_at) and stage(provider_id, provider_name, region, updated_at) -- full snapshot",
+   "followUp": null,
+   "hint": "WHEN NOT MATCHED BY SOURCE THEN DELETE. If stage is accidentally partial, it deletes everything missing — guard with row-count checks or only use it with verified full snapshots.",
+   "id": "sql-merge-upsert",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "Upsert a provider dimension from a full snapshot, deleting rows missing from the source. What is the danger if the snapshot is accidentally partial?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "MERGE INTO target t USING stage s ON t.provider_id = s.provider_id WHEN MATCHED AND (t.provider_name <> s.provider_name OR t.region <> s.region) THEN UPDATE SET provider_name = s.provider_name, region = s.region, updated_at = s.updated_at WHEN NOT MATCHED THEN INSERT (provider_id, provider_name, region, updated_at) VALUES (s.provider_id, s.provider_name, s.region, s.updated_at) WHEN NOT MATCHED BY SOURCE THEN DELETE;",
+   "tags": [
+    "merge",
+    "upsert"
+   ],
+   "title": "MERGE upsert: full snapshot with delete",
+   "topic": "Pipelines in SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Count before, verify after",
+    "Swap/rollback instead of in-place delete",
+    "Keep rule (latest ingested) stated"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Options: CREATE TABLE AS with QUALIFY dedupe then swap, or DELETE with a row_number subquery. CTAS+swap is atomic-ish and reversible; verify counts (rows removed = duplicates found) before swapping.",
+   "id": "sql-delete-duplicates",
+   "level": 2,
+   "minutes": 9,
+   "prompt": "Dedupe playback events by event_id keeping latest ingested. Count first, verify after, and explain why swap beats in-place DELETE.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT COUNT(*) - COUNT(DISTINCT event_id) AS dup_rows FROM playback_events;\nCREATE TABLE playback_events_deduped AS SELECT * FROM playback_events QUALIFY ROW_NUMBER() OVER (PARTITION BY event_id ORDER BY ingested_at DESC) = 1;\nALTER TABLE playback_events SWAP WITH playback_events_deduped;\n-- count duplicates first; build deduped copy; verify counts, then swap, keep old table for rollback.",
+   "tags": [
+    "dedup",
+    "data-quality"
+   ],
+   "title": "Delete duplicates: CTAS + swap, not in-place DELETE",
+   "topic": "Data quality",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Distinct days before island key",
+    "day - row_number constant within island",
+    "Longest-per-user via QUALIFY"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Island key: day - ROW_NUMBER() over the user's days is constant within a consecutive run. Group by user + island key. Same family as sessionization's running-sum flag.",
+   "id": "sql-gaps-islands",
+   "level": 3,
+   "minutes": 13,
+   "prompt": "Find each user's longest streak of consecutive active days. This is the classic gaps-and-islands pattern — derive the island key.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH days AS (SELECT DISTINCT user_id, event_time::date AS day FROM playback_events), islands AS (SELECT user_id, day, DATEADD(day, -ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY day), day) AS island_key FROM days), streaks AS (SELECT user_id, MIN(day) AS streak_start, MAX(day) AS streak_end, COUNT(*) AS streak_days FROM islands GROUP BY user_id, island_key) SELECT * FROM streaks QUALIFY ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY streak_days DESC) = 1;",
+   "tags": [
+    "window-functions",
+    "gaps-islands",
+    "top-tier"
+   ],
+   "title": "Gaps and islands: longest activity streak",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Cohort from first-seen, left-censoring noted",
+    "Month offset via DATEDIFF on truncated months",
+    "Retention denominator is cohort size, not last month"
+   ],
+   "context": "playback_events(user_id, event_id, title_id, event_time, event_type, ingested_at)\none row per playback heartbeat/event; sample shape, not real company data",
+   "followUp": null,
+   "hint": "Cohort = DATE_TRUNC month of MIN(event_time) per user (left-censoring: pre-data users pollute cohort 0). Join activity to cohort, DATEDIFF month for offset, divide by cohort size at offset 0.",
+   "id": "sql-cohort-retention",
+   "level": 3,
+   "minutes": 14,
+   "prompt": "Monthly cohort retention: cohort by first-seen month, activity by month offset, retention = active / cohort size. Name the left-censoring problem.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH first_seen AS (SELECT user_id, DATE_TRUNC('month', MIN(event_time)) AS cohort_month FROM playback_events GROUP BY user_id), activity AS (SELECT f.cohort_month, DATEDIFF('month', f.cohort_month, DATE_TRUNC('month', e.event_time)) AS month_offset, COUNT(DISTINCT e.user_id) AS active_users FROM playback_events e JOIN first_seen f ON f.user_id = e.user_id GROUP BY 1, 2) SELECT *, 1.0 * active_users / MAX(CASE WHEN month_offset = 0 THEN active_users END) OVER (PARTITION BY cohort_month) AS retention FROM activity ORDER BY cohort_month, month_offset;",
+   "tags": [
+    "cohort",
+    "retention",
+    "top-tier"
+   ],
+   "title": "Cohort retention: first-seen month, offsets, denominator",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Step order enforced by timestamps",
+    "Conversion window applied",
+    "Unordered-count fallacy explained"
+   ],
+   "context": "events(user_id, event_type, event_time) -- steps: 'view', 'signup_start', 'signup_complete'",
+   "followUp": null,
+   "hint": "Anchor on first view per user, then check each later step exists after the previous step's time and inside the window. Unordered counts credit users who did steps backwards or months apart.",
+   "id": "sql-funnel",
+   "level": 3,
+   "minutes": 14,
+   "prompt": "View → signup_start → signup_complete within 7 days. Anchor on first view, enforce step order and the window, and explain why unordered counts lie.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH views AS (SELECT user_id, MIN(event_time) AS view_time FROM events WHERE event_type = 'view' GROUP BY user_id), starts AS (SELECT v.user_id, v.view_time, MIN(e.event_time) AS start_time FROM views v LEFT JOIN events e ON e.user_id = v.user_id AND e.event_type = 'signup_start' AND e.event_time >= v.view_time AND e.event_time < DATEADD(day, 7, v.view_time) GROUP BY v.user_id, v.view_time) SELECT COUNT(*) AS viewed, COUNT(start_time) AS started, COUNT(CASE WHEN EXISTS (SELECT 1 FROM events e WHERE e.user_id = starts.user_id AND e.event_type = 'signup_complete' AND e.event_time >= starts.start_time AND e.event_time < DATEADD(day, 7, starts.view_time)) THEN 1 END) AS completed FROM starts;",
+   "tags": [
+    "funnel",
+    "analytics",
+    "top-tier"
+   ],
+   "title": "Funnel: ordered, windowed conversion",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Credit model correct (size x time)",
+    "Autosuspend + right-sizing + monitors",
+    "Workload isolation for cost attribution"
+   ],
+   "context": null,
+   "followUp": null,
+   "hint": "Credits burn while a warehouse runs, scaled by size and cluster count — not per query. Idle warehouses, oversized warehouses for small queries, and concurrency scaling left on are classic. Storage is usually the small line.",
+   "id": "sql-warehouse-cost",
+   "level": 2,
+   "minutes": 10,
+   "prompt": "A Snowflake bill doubled. Where do credits actually burn, how do you find the expensive queries, and what are the fixes?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Credits = warehouse size x clusters x running time. Check: ACCOUNT_USAGE.WAREHOUSE_METERING_HISTORY, QUERY_HISTORY for the expensive queries/users. Fixes: autosuspend aggressively, right-size per workload, separate warehouses (ETL vs BI) with resource monitors, cap multi-cluster max, kill runaway queries. Storage rarely dominates; compute does.",
+   "tags": [
+    "snowflake",
+    "cost"
+   ],
+   "title": "Warehouse cost: where the credits go",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Each symptom maps to a distinct fix",
+    "Fan-out recognized as correctness, not performance",
+    "Function-on-column kills pruning"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "Partitions scanned approx total means pruning failed (filter not on clustered columns, or function wrapped around the column). Spill means memory pressure, bigger warehouse or less data. Join output much greater than inputs means fan-out/grain bug, not a tuning problem.",
+   "id": "sql-explain-plan",
+   "level": 3,
+   "minutes": 12,
+   "prompt": "Partitions scanned ≈ total, bytes spilled to disk, join output >> inputs. Map each symptom to its cause and fix — and say which one is a correctness bug, not a tuning problem.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Partitions scanned ~ total: no pruning. Check filters match clustering; unwrap functions on filter columns. Bytes spilled to disk: sort/join exceeds memory. Reduce columns/rows earlier; then consider size. Join output much greater than inputs: many-to-many fan-out. Fix grain/pre-aggregate; tuning will not save it. Profile first, change one thing, re-measure.",
+   "tags": [
+    "performance",
+    "explain",
+    "top-tier"
+   ],
+   "title": "Read the query profile: three symptoms, three fixes",
+   "topic": "Snowflake",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "CTE is not guaranteed materialization",
+    "Temp table for reuse + validation",
+    "View = definition, not data"
+   ],
+   "context": "claims(claim_id, patient_id, provider_id, status, amount, encounter_date)\nstatus is 'paid', 'denied', or 'pending'\nproviders(provider_id, provider_name, region)",
+   "followUp": null,
+   "hint": "A CTE is a named subquery; some engines materialize, some inline and recompute per reference. A temp table materializes once per session. A view stores the definition, not data. Materialize when reused, expensive, or needed for debugging/validation counts.",
+   "id": "sql-cte-vs-temp",
+   "level": 2,
+   "minutes": 8,
+   "prompt": "A CTE is referenced twice in a query. Is it computed once? Compare CTE, temp table, and view for reuse, validation, and freshness.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "CTE: readability; may be inlined and recomputed (engine-dependent; Snowflake may materialize). Temp table: computed once, reusable in session, can be validated/counted between steps. View: saved definition, always fresh, no storage. Pipeline rule: materialize at layer boundaries (staging/intermediate/mart), CTE within a step.",
+   "tags": [
+    "cte",
+    "materialization"
+   ],
+   "title": "CTE vs temp table vs view: materialization",
+   "topic": "Subqueries & CTEs",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Latest effective_date <= order_date, not nearest either side",
+    "Orders with no prior price survive with NULL price",
+    "Tie/duplicate effective dates get a deterministic rule",
+    "Fan-out cost and interval-join alternative discussed"
+   ],
+   "context": "orders(order_id, product_id, order_date, qty) and prices(product_id, effective_date, price) -- one row per price change",
+   "followUp": "SCD2 half-open intervals, duplicate effective dates, and the fan-out cost of the pre-filter join.",
+   "hint": "LEFT JOIN prices on product and effective_date <= order_date, then keep the latest per order with ROW_NUMBER/QUALIFY — or correlate on MAX(effective_date). The fan-out before the filter is the cost story; the LEFT JOIN preserves pre-price orders.",
+   "id": "sql-tt-asof-join",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Each order needs the price in effect on its order date. Join to the price table on product and effective_date <= order_date, keep the latest per order. Follow-up: SCD2 half-open intervals, duplicate effective dates, and the fan-out cost of the pre-filter join.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT o.order_id, p.price FROM orders o LEFT JOIN prices p ON p.product_id = o.product_id AND p.effective_date <= o.order_date QUALIFY ROW_NUMBER() OVER (PARTITION BY o.order_id ORDER BY p.effective_date DESC NULLS LAST) = 1;\n-- Equivalent SCD2 form when prices carry effective_to: JOIN on o.order_date >= p.effective_from AND o.order_date < p.effective_to\n-- Half-open intervals avoid double-matching on change day.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "as-of-join",
+    "scd2",
+    "point-in-time"
+   ],
+   "title": "As-of join — point-in-time price lookup",
+   "topic": "Joins",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Comparison is against running MAX(end), not just previous row's end (nested intervals)",
+    "Touching intervals merge; boundary rule stated",
+    "Explicit window frames, deterministic ordering tie-break",
+    "First row per user: MAX over empty frame is NULL, flag logic still yields island 0 consistently"
+   ],
+   "context": "subscriptions(user_id, start_date, end_date) -- half-open [start, end), may overlap or touch",
+   "followUp": "Nested intervals (why the running MAX matters, not just the previous row), and the streaming version with a watermark.",
+   "hint": "Flag a new island when start_date > max end_date of all previous rows for the user (running MAX with a frame ending 1 PRECEDING). Running SUM of the flag is the island id; aggregate MIN(start)/MAX(end) per island. Touching intervals (start = prev end) merge under half-open semantics.",
+   "id": "sql-tt-merge-intervals",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Subscriptions are half-open [start, end) intervals that may overlap or touch. Merge them per user into continuous coverage periods. Follow-up: nested intervals (why the running MAX matters, not just the previous row), and the streaming version with a watermark.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH flagged AS (SELECT user_id, start_date, end_date, CASE WHEN start_date > MAX(end_date) OVER (PARTITION BY user_id ORDER BY start_date, end_date ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) THEN 1 ELSE 0 END AS is_new_island FROM subscriptions), grouped AS (SELECT *, SUM(is_new_island) OVER (PARTITION BY user_id ORDER BY start_date, end_date ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS island_id FROM flagged) SELECT user_id, MIN(start_date) AS start_date, MAX(end_date) AS end_date FROM grouped GROUP BY user_id, island_id ORDER BY user_id, start_date;",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "gaps-and-islands",
+    "intervals"
+   ],
+   "title": "Merge overlapping subscriptions — running-max island flag",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "First-seen decomposition explained (each user counted once)",
+    "Days with zero new users still appear with carried total",
+    "No windowed COUNT(DISTINCT); frames explicit",
+    "HLL mergeability as the scale follow-up"
+   ],
+   "context": "daily_active(day, user_id) -- one row per user per active day",
+   "followUp": "Why windowed COUNT(DISTINCT) doesn't work, and HLL sketches as the scale answer.",
+   "hint": "A user contributes to the cumulative count exactly once: on their first-seen day. Count first-seen users per day, then running SUM over days. Days with no new users still need a row — drive from the distinct days in daily_active.",
+   "id": "sql-tt-cumulative-distinct",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Daily active users table, one row per user per active day. Report the running total of distinct users seen so far, every day, including days with zero new users. Follow-up: why windowed COUNT(DISTINCT) doesn't work, and HLL sketches as the scale answer.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH first_seen AS (SELECT user_id, MIN(day) AS first_day FROM daily_active GROUP BY user_id), new_per_day AS (SELECT first_day AS day, COUNT(*) AS new_users FROM first_seen GROUP BY first_day), days AS (SELECT DISTINCT day FROM daily_active) SELECT d.day, SUM(COALESCE(n.new_users, 0)) OVER (ORDER BY d.day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative_users FROM days d LEFT JOIN new_per_day n ON n.day = d.day ORDER BY d.day;",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "cumulative",
+    "distinct",
+    "growth"
+   ],
+   "title": "Cumulative distinct users — first-seen decomposition",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "DENSE_RANK chosen and the RANK/ROW_NUMBER failures explained",
+    "DISTINCT collapses employees sharing the second level",
+    "Single-salary departments absent, not NULL rows",
+    "Generalizes to nth distinct with rank = n"
+   ],
+   "context": "employees(dept, employee_id, salary)",
+   "followUp": "Nth-highest generalization, and departments with a single salary level.",
+   "hint": "DENSE_RANK over salary DESC per dept; filter rank = 2; DISTINCT dept/salary because several employees can share that level. ROW_NUMBER breaks ties arbitrarily (second row may equal the top salary); RANK skips values after ties.",
+   "id": "sql-tt-second-highest",
+   "level": 3,
+   "minutes": 20,
+   "prompt": "Timed, 20 min. Second-highest distinct salary per department. ROW_NUMBER breaks ties arbitrarily, RANK skips after ties — only DENSE_RANK counts distinct levels. Follow-up: nth-highest generalization, and departments with a single salary level.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT DISTINCT dept, salary AS second_highest_salary FROM employees QUALIFY DENSE_RANK() OVER (PARTITION BY dept ORDER BY salary DESC) = 2 ORDER BY dept;\n-- ROW_NUMBER: second row, possibly tied with the top salary.\n-- RANK: after a two-way tie at the top, next rank is 3, so rank = 2 finds nothing. DENSE_RANK counts distinct levels.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "dense-rank",
+    "ties"
+   ],
+   "title": "Second-highest salary per department — DENSE_RANK trap",
+   "topic": "Aggregation",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Duplicate login days deduped before numbering",
+    "date - row_number constant-within-streak invariant explained",
+    "Two-level aggregation: streak lengths, then max per user",
+    "Current-streak variant anchored to max date/today discussed"
+   ],
+   "context": "logins(user_id, login_date) -- may contain duplicate days",
+   "followUp": "Current streak (anchored to today), and the streaming/rolling version.",
+   "hint": "Classic gaps-and-islands: dedupe (user, day), ROW_NUMBER per user ordered by day, then login_date - row_number is constant within a streak. Group by user and that key, count, take max.",
+   "id": "sql-tt-longest-streak",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Logins may contain duplicate days. Dedupe, number days per user, and use the date-minus-row-number island key to find each user's longest consecutive streak. Follow-up: current streak (anchored to today), and the streaming/rolling version.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH days AS (SELECT DISTINCT user_id, login_date FROM logins), numbered AS (SELECT user_id, login_date, DATEADD(day, -ROW_NUMBER() OVER (PARTITION BY user_id ORDER BY login_date), login_date) AS streak_key FROM days), streaks AS (SELECT user_id, streak_key, COUNT(*) AS streak_days FROM numbered GROUP BY user_id, streak_key) SELECT user_id, MAX(streak_days) AS longest_streak FROM streaks GROUP BY user_id ORDER BY user_id;",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "gaps-and-islands",
+    "streaks"
+   ],
+   "title": "Longest login streak — gaps and islands with dedupe",
+   "topic": "Window functions",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Middle-row selection correct for both odd and even counts",
+    "AVG of the two middle values for even counts",
+    "NULL policy stated",
+    "Exact vs approximate quantile tradeoff at scale"
+   ],
+   "context": "scores(dept, score)",
+   "followUp": "NULL policy, and the approximate-quantile tradeoff at scale.",
+   "hint": "ROW_NUMBER and COUNT per dept; middle rows are rn IN (FLOOR((cnt+1)/2), FLOOR((cnt+2)/2)) — one row for odd counts, two for even; AVG them. NULL scores: decide explicitly, here they are excluded.",
+   "id": "sql-tt-median-per-group",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Median score per department without relying on a built-in MEDIAN. ROW_NUMBER and COUNT per group, pick the middle row(s), average for even counts. Follow-up: NULL policy, and the approximate-quantile tradeoff at scale.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH ranked AS (SELECT dept, score, ROW_NUMBER() OVER (PARTITION BY dept ORDER BY score) AS rn, COUNT(*) OVER (PARTITION BY dept) AS cnt FROM scores WHERE score IS NOT NULL) SELECT dept, AVG(score) AS median_score FROM ranked WHERE rn IN (FLOOR((cnt + 1) / 2), FLOOR((cnt + 2) / 2)) GROUP BY dept ORDER BY dept;\n-- In Snowflake: MEDIAN(score) or PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY score). At scale, APPROXIMATE quantiles trade exactness for mergeable sketches.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "median",
+    "percentiles"
+   ],
+   "title": "Median per group — middle-row selection for odd and even",
+   "topic": "Analytics SQL",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Ordering keys in stated precedence: completeness, trust, recency",
+    "Completeness score portable (CASE, not boolean math)",
+    "Remaining ties acknowledged / final tie-breaker named",
+    "Row-level vs field-level survivorship tradeoff"
+   ],
+   "context": "customer_records(source, customer_id, email, phone, updated_at, source_priority) -- lower priority number = more trusted source",
+   "followUp": "Row-level vs field-level survivorship and the provenance cost of a synthetic record.",
+   "hint": "ROW_NUMBER partitioned by customer, ordered by completeness score DESC, source_priority ASC, updated_at DESC. Completeness via CASE sums — boolean arithmetic is not portable. Deterministic final tie-break or admit the tie.",
+   "id": "sql-tt-survivorship-dedup",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Multiple sources assert the same customer with different completeness. Rank by completeness score, then source trust, then recency — and defend the ordering. Follow-up: row-level vs field-level survivorship and the provenance cost of a synthetic record.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "SELECT customer_id, source, email, phone FROM customer_records QUALIFY ROW_NUMBER() OVER (PARTITION BY customer_id ORDER BY (CASE WHEN email IS NOT NULL THEN 1 ELSE 0 END + CASE WHEN phone IS NOT NULL THEN 1 ELSE 0 END) DESC, source_priority ASC, updated_at DESC) = 1 ORDER BY customer_id;\n-- Field-level survivorship (best value per column) needs a separate ranking per field or conditional aggregation, and produces a synthetic record no source ever asserted — that provenance cost is why row-level wins by default.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "dedup",
+    "survivorship",
+    "identity"
+   ],
+   "title": "Survivorship dedupe — completeness, trust, recency",
+   "topic": "Data quality",
+   "track": "SQL"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Exactly months rows per contract, no off-by-one at either end",
+    "Even recognition amount; rounding residual acknowledged",
+    "Recursive vs spine tradeoff stated",
+    "Amendment/restatement handling discussed"
+   ],
+   "context": "contracts(contract_id, start_month, months, total_amount) -- start_month is the first of a month; recognize evenly",
+   "followUp": "Amendments/restatements, and why the spine wins at scale.",
+   "hint": "Recursive CTE counting month offsets 0..months-1 per contract, DATEADD(month, offset, start_month). Date spine + join is the set-based alternative and usually faster; recursion depth is the risk to name.",
+   "id": "sql-tt-revenue-recognition",
+   "level": 3,
+   "minutes": 25,
+   "prompt": "Timed, 25 min. Spread each contract's total evenly across its months. Recursive CTE counting month offsets, or a date-spine join — state the tradeoff, the off-by-one risks, and the rounding residual. Follow-up: amendments/restatements, and why the spine wins at scale.",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "WITH RECURSIVE expanded AS (SELECT contract_id, start_month AS month, total_amount / months AS recognized_amount, 1 AS month_no, months FROM contracts UNION ALL SELECT contract_id, DATEADD(month, 1, month), recognized_amount, month_no + 1, months FROM expanded WHERE month_no < months) SELECT contract_id, month, recognized_amount FROM expanded ORDER BY contract_id, month;\n-- Set-based alternative: join contracts to a month spine on month >= start_month AND month < DATEADD(month, months, start_month). Prefer it at scale; recursion is row-by-row.",
+   "tags": [
+    "top-tier-set",
+    "netflix-airbnb-bar",
+    "recursive-cte",
+    "date-spine",
+    "finance"
+   ],
+   "title": "Revenue recognition — recursive CTE vs date spine",
+   "topic": "Dates",
+   "track": "SQL"
+  }
+ ]
+}
