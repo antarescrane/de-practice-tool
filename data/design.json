@@ -86,35 +86,65 @@
     "Cost treated as a design constraint"
    ],
    "context": "RAW_CLAIMS(payload VARIANT), e.g. { \"claim_id\": \"CLM-123\", \"status\": \"paid\", \"encounter\": { \"encounter_id\": \"ENC-456\", \"date\": \"2026-01-15\", \"provider\": { \"id\": \"PROV-789\" }, \"patient\": { \"id\": \"PAT-012\" } }, \"services\": [ { \"code\": \"99213\", \"amount\": 150.00 } ] }",
-   "followUp": null,
-   "hint": "Tell the real story first with real numbers, then extrapolate as design reasoning — clearly marked as reasoning, not history. Clustering keys follow filter patterns; incremental beats full scans; warehouse sizing/autosuspend for cost.",
-   "id": "design-claims-scale",
-   "level": 3,
-   "minutes": 20,
-   "prompt": "Your claims ingestion grew from 80 to 250 GB/day and queries went 60 → 15 minutes after extracting VARIANT once into staging. Now design the next 5x: partitioning/clustering, incremental processing, cost controls, and what breaks first.",
-   "script": {
-    "close": "So the arc: extract once got us 60 to 15 minutes through a 3x volume increase; the next 5x is clustering on real filters, incremental merges with a lookback, workload isolation, and validation gates that catch shape changes before clients do.",
-    "open": "Let me start with the history, because it is mine and the numbers are real, then I will clearly mark where history ends and design reasoning begins. Healthcare claims landed in Snowflake as VARIANT JSON. Volume grew from about 80 to 250 GB a day, and because every query re-parsed the JSON, the key query took around sixty minutes. Extracting once into typed staging columns brought it to about fifteen minutes at the higher volume. That is the shipped part.",
-    "talk": [
-     "Now the next 5x, as design reasoning. First, clustering or partitioning on staging by the columns people actually filter on — encounter_date first, provider if the query patterns justify it — because pruning is what keeps scan cost sublinear in volume. Second, incremental processing: merge new claims into staging instead of rebuilding, with a lookback window for late arrivals, dedupe by claim_id keeping the latest. That is the same land-dedupe-merge shape as our CDC pattern.",
-     "Third, cost as a design constraint, not an afterthought: separate warehouses by workload so a heavy backfill cannot starve the delivery queries, autosuspend aggressively, right-size instead of defaulting to large, and monitor credits per query so the expensive pattern is visible before the bill is. Column pruning matters too — at 250 GB a day, carrying columns nobody reads is a real line item.",
-     "What breaks first? Probably not raw compute — it is the unglamorous stuff: late and duplicate claims breaking merge assumptions, a source schema change silently nulling an extracted column, and one consumer's unfiltered query scanning everything. That is why the not_null tests on staging keys and the count-at-every-stage validation gates are part of the design, not garnish."
-    ]
+   "details": {
+    "names": [
+     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
+     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
+     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
+     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
+     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
+     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
+    ],
+    "numbers": [
+     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
+     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
+     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
+     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
+    ],
+    "probes": [
+     {
+      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”",
+      "q": "Why not just a bigger warehouse?"
+     },
+     {
+      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”",
+      "q": "What does a missing field do?"
+     },
+     {
+      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”",
+      "q": "How do you know the fix caused the improvement?"
+     },
+     {
+      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”",
+      "q": "What's the grain of each model?"
+     },
+     {
+      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”",
+      "q": "Late-arriving claims?"
+     },
+     {
+      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”",
+      "q": "One-line lesson?"
+     }
+    ],
+    "steps": [
+     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
+     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
+     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
+     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
+     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
+     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
+     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
+    ],
+    "title": "Claims pipeline — exact details"
    },
-   "scriptKind": "bespoke",
-   "solution": "History (yours): VARIANT parsed per query -> extract once to typed staging; 80->250 GB/day, 60->15 min. Next 5x (design reasoning):\n- cluster/partition staging by encounter_date (+ provider)\n- incremental merge instead of full rebuilds\n- prune columns, separate warehouses by workload\n- cost: autosuspend, right-size, monitor credits per query",
-   "tags": [
-    "snowflake",
-    "scale",
-    "your-work",
-    "top-tier"
-   ],
-   "title": "Scale the claims pipeline: 80 → 250 GB/day",
-   "topic": "Pipeline design",
-   "track": "System Design",
+   "followUp": null,
    "highLevel": [
     "“History first, numbers real: claims as VARIANT JSON in Snowflake, 80 to 250 GB a day, every query re-parsing, key query sixty minutes; extract once into typed staging, fifteen minutes. Next 5x is design reasoning: cluster staging on real filter columns so pruning keeps scans sublinear, incremental merges with a lookback for late claims, workload isolation so backfills can't starve deliveries, credits monitored per query. What breaks first isn't compute — it's late data, duplicates, and silent schema change, hence tests and gates.”"
    ],
+   "hint": "Tell the real story first with real numbers, then extrapolate as design reasoning — clearly marked as reasoning, not history. Clustering keys follow filter patterns; incremental beats full scans; warehouse sizing/autosuspend for cost.",
+   "id": "design-claims-scale",
+   "level": 3,
    "longSections": [
     {
      "heading": "Open — frame it for this question",
@@ -157,107 +187,77 @@
      ]
     }
    ],
+   "minutes": 20,
+   "prompt": "Your claims ingestion grew from 80 to 250 GB/day and queries went 60 → 15 minutes after extracting VARIANT once into staging. Now design the next 5x: partitioning/clustering, incremental processing, cost controls, and what breaks first.",
+   "script": {
+    "close": "So the arc: extract once got us 60 to 15 minutes through a 3x volume increase; the next 5x is clustering on real filters, incremental merges with a lookback, workload isolation, and validation gates that catch shape changes before clients do.",
+    "open": "Let me start with the history, because it is mine and the numbers are real, then I will clearly mark where history ends and design reasoning begins. Healthcare claims landed in Snowflake as VARIANT JSON. Volume grew from about 80 to 250 GB a day, and because every query re-parsed the JSON, the key query took around sixty minutes. Extracting once into typed staging columns brought it to about fifteen minutes at the higher volume. That is the shipped part.",
+    "talk": [
+     "Now the next 5x, as design reasoning. First, clustering or partitioning on staging by the columns people actually filter on — encounter_date first, provider if the query patterns justify it — because pruning is what keeps scan cost sublinear in volume. Second, incremental processing: merge new claims into staging instead of rebuilding, with a lookback window for late arrivals, dedupe by claim_id keeping the latest. That is the same land-dedupe-merge shape as our CDC pattern.",
+     "Third, cost as a design constraint, not an afterthought: separate warehouses by workload so a heavy backfill cannot starve the delivery queries, autosuspend aggressively, right-size instead of defaulting to large, and monitor credits per query so the expensive pattern is visible before the bill is. Column pruning matters too — at 250 GB a day, carrying columns nobody reads is a real line item.",
+     "What breaks first? Probably not raw compute — it is the unglamorous stuff: late and duplicate claims breaking merge assumptions, a source schema change silently nulling an extracted column, and one consumer's unfiltered query scanning everything. That is why the not_null tests on staging keys and the count-at-every-stage validation gates are part of the design, not garnish."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "History (yours): VARIANT parsed per query -> extract once to typed staging; 80->250 GB/day, 60->15 min. Next 5x (design reasoning):\n- cluster/partition staging by encounter_date (+ provider)\n- incremental merge instead of full rebuilds\n- prune columns, separate warehouses by workload\n- cost: autosuspend, right-size, monitor credits per query",
+   "tags": [
+    "snowflake",
+    "scale",
+    "your-work",
+    "top-tier"
+   ],
    "tech": [
     {
-     "title": "What lands: nested JSON in one VARIANT column",
-     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
      "code": "{\n  \"claim_id\": \"CLM-123\",\n  \"status\": \"paid\",\n  \"encounter\": {\n    \"encounter_id\": \"ENC-456\",\n    \"date\": \"2026-01-15\",\n    \"provider\": { \"id\": \"PROV-789\" },\n    \"patient\":  { \"id\": \"PAT-012\" }\n  },\n  \"services\": [\n    { \"code\": \"99213\", \"amount\": 150.00 }\n  ]\n}\n-- One row in RAW_CLAIMS = one claim = this whole blob\n-- in a single VARIANT column called payload.",
      "explain": [
       "Visualize the nesting before the SQL: encounter inside the claim, provider and patient inside the encounter, services as an array on the side. Every path expression in the queries below is just walking this shape.",
       "Landing it this way is reasonable — the source sends JSON, you land what the source sends. The problem was never the landing; it was every downstream query re-parsing this blob to reach the same fields."
-     ]
+     ],
+     "lang": "RAW_CLAIMS(payload VARIANT) · sample shape",
+     "title": "What lands: nested JSON in one VARIANT column"
     },
     {
-     "title": "Before vs after: parse per query → extract once in staging",
-     "lang": "Snowflake SQL · dbt staging",
      "code": "-- BEFORE: every downstream query re-parses the VARIANT blob.\n-- Cost scales with rows x number of queries, and a path\n-- expression inside a blob can't prune partitions.\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:date::date    as encounter_date\nfrom raw_claims\nwhere payload:encounter:date::date >= '2026-01-01';\n\n-- AFTER: dbt staging extracts ONCE into typed columns.\n-- models/staging/stg_claims.sql\nselect\n    payload:claim_id::string                  as claim_id,\n    payload:encounter:encounter_id::string    as encounter_id,\n    payload:encounter:date::date    as encounter_date,\n    payload:encounter:provider:id::string     as provider_id,\n    payload:encounter:patient:id::string      as patient_id,\n    payload:status::string                    as status,\n    _loaded_at\nfrom {{ source('raw', 'claims') }}",
      "explain": [
       "Point at the path syntax: payload:encounter:provider:id walks into the nested JSON, and ::string / ::date is the cast that makes it a real typed column.",
       "Say the diagnosis from the BEFORE block: the same parsing work repeated in every query, and no pruning possible on a path inside a blob — that's why cost scaled with queries, not just volume.",
       "The AFTER block is the whole fix in one model: parse at the boundary, once. Downstream reads plain columns, one governed definition of provider_id instead of fifteen path expressions.",
       "Sharp edge to name unprompted: a missing field extracts as NULL, not an error — which is why the tests below are load-bearing."
-     ]
+     ],
+     "lang": "Snowflake SQL · dbt staging",
+     "title": "Before vs after: parse per query → extract once in staging"
     },
     {
-     "title": "Incremental with a lookback window for late data",
-     "lang": "dbt · Snowflake merge",
      "code": "{{ config(materialized='incremental', unique_key='claim_id') }}\n\nselect * from {{ ref('stg_claims') }}\n\n{% if is_incremental() %}\n  -- Reprocess a small window so late-arriving claims\n  -- still land; the merge on unique_key dedupes them.\n  where encounter_date >= (\n      select dateadd(day, -3, max(encounter_date)) from {{ this }}\n  )\n{% endif %}",
      "explain": [
       "is_incremental() is true only on runs after the first; the first run builds the full table, later runs merge just the new slice on unique_key.",
       "The lookback is the scar tissue: a naive max-date filter drops claims that arrive late. Reprocessing 3 days and merging is cheap insurance — say that trade explicitly."
-     ]
+     ],
+     "lang": "dbt · Snowflake merge",
+     "title": "Incremental with a lookback window for late data"
     },
     {
-     "title": "At 5x: cluster on the real filter columns",
-     "lang": "Snowflake SQL",
      "code": "-- The next lever once staging is typed columns:\n-- physically order by what queries actually filter on,\n-- so partition pruning can skip most of the table.\nalter table stg_claims\n  cluster by (encounter_date, provider_id);\n\n-- Verify in the query profile: partitions scanned vs\n-- partitions total. That ratio is the pruning story.",
      "explain": [
       "Clustering only works because the columns are real typed columns now — you can't cluster on a path inside a VARIANT blob. That's the compounding payoff of extract-once.",
       "Name the measurement: partitions scanned vs total in the query profile, not just wall-clock time."
-     ]
+     ],
+     "lang": "Snowflake SQL",
+     "title": "At 5x: cluster on the real filter columns"
     },
     {
-     "title": "Tests that guard the boundary",
-     "lang": "dbt schema YAML",
      "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
      "explain": [
       "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
       "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
-     ]
+     ],
+     "lang": "dbt schema YAML",
+     "title": "Tests that guard the boundary"
     }
    ],
-   "details": {
-    "title": "Claims pipeline — exact details",
-    "numbers": [
-     "Volume: about 80 → 250 GB/day (tripled). Say “about” — they are about.",
-     "Key query: roughly 60 minutes → about 15 minutes, at the higher volume.",
-     "Consumers re-parsing the same fields: roughly fifteen queries, each with its own path expression.",
-     "Lookback window on incremental models: reprocess the last few days and merge (reference code uses 3 days)."
-    ],
-    "names": [
-     "Landing: RAW_CLAIMS(payload VARIANT) — one row = one claim = one nested JSON blob.",
-     "Nesting: claim → encounter → provider / patient; services is an array on the side.",
-     "Paths: payload:claim_id, payload:status, payload:encounter:encounter_id, payload:encounter:date, payload:encounter:provider:id, payload:encounter:patient:id.",
-     "Casts: ::string for ids and status, ::date for encounter_date, ::number(10,2) for service amount.",
-     "Staging columns: claim_id, encounter_id, encounter_date, provider_id, patient_id, status. Services model: claim_id, service_code, amount — one row per service line.",
-     "dbt layers: staging extracts once; intermediates ephemeral/views; marts tables and dynamic tables; incremental with is_incremental() + unique_key merge."
-    ],
-    "steps": [
-     "1. Diagnose: cost scaled with number of queries × rows, not just volume — parse-per-row, per query, no pruning on a path inside a blob. That convicted architecture, not warehouse size.",
-     "2. Reject: bigger warehouse (rents speed, bill grows forever) and per-query optimization (fixes one consumer, leaves fourteen drifting).",
-     "3. Extract once in dbt staging into typed columns with real casts; flatten services with LATERAL FLATTEN at service grain.",
-     "4. Guard the boundary: not_null + unique tests on keys, because a missing JSON field extracts as NULL, not an error — a source rename must fail loudly.",
-     "5. Incremental with lookback for late claims; merge on claim_id dedupes the reprocessed window.",
-     "6. Measure: timings before/after on comparable data at stated volume, one change at a time for attribution.",
-     "7. Next 5x: cluster staging on encounter_date / provider_id, incremental over full refresh, workload isolation, cost per consumer."
-    ],
-    "probes": [
-     {
-      "q": "Why not just a bigger warehouse?",
-      "a": "“It rents speed while keeping parse-per-query cost and fifteen definitions of the same field. The bill scales with volume forever and the problem never leaves.”"
-     },
-     {
-      "q": "What does a missing field do?",
-      "a": "“Extracts as NULL, not an error. That's why not_null tests on the staging keys are load-bearing — a source rename fails loudly instead of silently zeroing a column.”"
-     },
-     {
-      "q": "How do you know the fix caused the improvement?",
-      "a": "“Timings before and after on comparable data at stated volume, one change at a time. Sixty to about fifteen while volume tripled — and consumers nobody optimized got faster too.”"
-     },
-     {
-      "q": "What's the grain of each model?",
-      "a": "“Staging claims: one row per claim. Services: one row per service line, via LATERAL FLATTEN. Naming the grain of each model is part of the design.”"
-     },
-     {
-      "q": "Late-arriving claims?",
-      "a": "“Incremental filter with a lookback window — reprocess the last few days, merge on claim_id. A naive max-date filter drops late data silently.”"
-     },
-     {
-      "q": "One-line lesson?",
-      "a": "“VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary.”"
-     }
-    ]
-   }
+   "title": "Scale the claims pipeline: 80 → 250 GB/day",
+   "topic": "Pipeline design",
+   "track": "System Design"
   },
   {
    "anchor": "Concept",
@@ -318,34 +318,65 @@
     "Reconciliation is numeric, stage to stage"
    ],
    "context": null,
-   "followUp": null,
-   "hint": "Counts at every stage, grain/fan-out checks, dedup and late-row handling, amount reconciliation, stop-on-failure before delivery. Freshness and volume anomaly checks at the source.",
-   "id": "design-data-quality",
-   "level": 2,
-   "minutes": 12,
-   "prompt": "Design the quality layer for a client delivery pipeline: which checks run where (source, staging, mart, pre-delivery), what blocks delivery vs warns, and how counts reconcile stage to stage. Use your DAG Factory validation pattern as the spine.",
-   "script": {
-    "close": "So: freshness and contracts at the source, key and grain tests in staging, reconciliation in the mart, a stop-on-failure gate before delivery — with block-versus-warn decided by whether money or counts are wrong.",
-    "open": "I will design this around the pattern I actually ran: the DAG Factory validation gates on client deliveries. The principle is that quality checks live at every layer, each layer checking what it is positioned to know, and the pre-delivery gate can stop the delivery. Counts at every stage are the spine.",
-    "talk": [
-     "At the source: freshness — is data arriving on schedule — volume against history, and a schema contract, because a renamed field in a JSON payload extracts as NULL rather than erroring, and I want that caught at the boundary. In staging: not_null and unique on the keys, accepted values on status, relationships to dimensions. In the mart: reconciliation — sums and counts tie back to staging, because a mart that does not reconcile is a mart that is lying politely.",
-     "Block versus warn is a deliberate policy. Money and count breaks block: if amounts do not reconcile or grain fans out, the delivery stops, full stop — we caught a real case where DECIMAL(10,2) versus FLOAT rounding made two models disagree on amounts, and that is exactly a block-the-delivery bug. Cosmetic drift warns: a new status value that is handled, a volume wobble inside tolerance. If everything blocks, people start overriding; if nothing blocks, the gate is decoration.",
-     "And the reconciliation is numeric, stage to stage: rows in, rows out, rows quarantined and why, at every stage. When something breaks at 3 a.m., those counts tell you which stage and what kind of break before you open a single query."
-    ]
+   "details": {
+    "names": [
+     "Config per delivery: client, source, grain key (e.g. transaction_id), amount column. New client = config entry, not a hand-built DAG.",
+     "Generation: build_delivery_dag(cfg) in a loop, registered in globals() for Airflow discovery.",
+     "Gate failure: raise (AirflowFailException in the reference) — validate task fails, deliver task downstream never runs.",
+     "Legitimate count changes, named: filtered, deduped, late-held. Anything else breaking counts is a bug.",
+     "Gate set, all three: stage counts, grain/fan-out check, amount reconciliation.",
+     "Proof case: gate caught DECIMAL(10,2) vs FLOAT amount disagreement inside the pipeline, before the client."
+    ],
+    "numbers": [
+     "Pattern per delivery: land → transform → validate → deliver. Same shape, every client.",
+     "Counts at every stage: landed, transformed, delivered — in vs out, with filter/dedup/late subtracted explicitly.",
+     "Fan-out check: rows_out must equal count(distinct grain key). Amount gate: mismatch count = 0.",
+     "Policy: validation failure stops the delivery. No file goes out. Late = conversation; wrong = trust event."
+    ],
+    "probes": [
+     {
+      "a": "“Three gates: row counts at every stage, grain check rows vs distinct keys, amount reconciliation. Failure stops the delivery.”",
+      "q": "What does 'validation' concretely mean here?"
+     },
+     {
+      "a": "“Filter, dedup, and late-row cases are subtracted explicitly by name. That's what makes a remaining count break mean bug, not 'probably fine'.”",
+      "q": "Counts legitimately change though — filters?"
+     },
+     {
+      "a": "“A late delivery is a conversation; wrong numbers at a client are a trust event. A warning in a log nobody reads is decoration.”",
+      "q": "Why stop the delivery instead of warn?"
+     },
+     {
+      "a": "“Yes — two models disagreeing on amounts, DECIMAL(10,2) versus FLOAT rounding apart. Caught inside the pipeline, not at the client.”",
+      "q": "Did the gates ever catch anything real?"
+     },
+     {
+      "a": "“I'd want the override in writing with the risk stated — that's the other half of pushing back professionally.”",
+      "q": "What if you were overruled on shipping?"
+     },
+     {
+      "a": "“Make the safe path the default path: one pattern, gates with real counts, clients stop being our QA department.”",
+      "q": "One-line lesson?"
+     }
+    ],
+    "steps": [
+     "1. Problem: hand-built DAGs drift — one client gets a check another doesn't; 'what does this delivery validate?' has no concrete answer.",
+     "2. Generate DAGs from config: one pattern, checks built into the pattern, identical for every delivery.",
+     "3. Count at every stage; account filter/dedup/late explicitly so a count break unambiguously means bug.",
+     "4. Grain check: rows vs distinct grain keys catches fan-out inflating every amount downstream.",
+     "5. Amount reconciliation before delivery: join models that should agree, count disagreements including one-sided ids.",
+     "6. Stop-on-failure policy, communicated before it bites: stop with counts and a diagnosis, fix, redeliver provably complete.",
+     "7. Keep claims honest: describe pattern and checks concretely; no invented client counts or savings percentages."
+    ],
+    "title": "DAG Factory + validation gates — exact details"
    },
-   "scriptKind": "bespoke",
-   "solution": "Source: freshness, volume vs history, schema contract. Staging: not_null keys, unique grain, accepted values. Mart: relationships, reconciliation sums vs staging. Pre-delivery gate: counts reconcile end to end; failure stops delivery (your DAG Factory pattern). Warn vs block: cosmetic drift warns, money/count breaks block.",
-   "tags": [
-    "data-quality",
-    "dbt",
-    "your-work"
-   ],
-   "title": "Data quality: tests, freshness, reconciliation",
-   "topic": "Data quality",
-   "track": "System Design",
+   "followUp": null,
    "highLevel": [
     "“Design around the pattern I ran — DAG Factory validation gates, checks at every layer, counts as the spine. Source: freshness, volume, schema contract, because a renamed JSON field extracts as NULL silently. Staging: not_null and unique keys, accepted values, relationships. Mart: reconciliation back to staging. Block versus warn is policy: money and count breaks stop the delivery — DECIMAL versus FLOAT taught us that — cosmetic drift warns. If everything blocks, people override; if nothing blocks, the gate is decoration.”"
    ],
+   "hint": "Counts at every stage, grain/fan-out checks, dedup and late-row handling, amount reconciliation, stop-on-failure before delivery. Freshness and volume anomaly checks at the source.",
+   "id": "design-data-quality",
+   "level": 2,
    "longSections": [
     {
      "heading": "Open — checks at every layer",
@@ -373,99 +404,68 @@
      ]
     }
    ],
+   "minutes": 12,
+   "prompt": "Design the quality layer for a client delivery pipeline: which checks run where (source, staging, mart, pre-delivery), what blocks delivery vs warns, and how counts reconcile stage to stage. Use your DAG Factory validation pattern as the spine.",
+   "script": {
+    "close": "So: freshness and contracts at the source, key and grain tests in staging, reconciliation in the mart, a stop-on-failure gate before delivery — with block-versus-warn decided by whether money or counts are wrong.",
+    "open": "I will design this around the pattern I actually ran: the DAG Factory validation gates on client deliveries. The principle is that quality checks live at every layer, each layer checking what it is positioned to know, and the pre-delivery gate can stop the delivery. Counts at every stage are the spine.",
+    "talk": [
+     "At the source: freshness — is data arriving on schedule — volume against history, and a schema contract, because a renamed field in a JSON payload extracts as NULL rather than erroring, and I want that caught at the boundary. In staging: not_null and unique on the keys, accepted values on status, relationships to dimensions. In the mart: reconciliation — sums and counts tie back to staging, because a mart that does not reconcile is a mart that is lying politely.",
+     "Block versus warn is a deliberate policy. Money and count breaks block: if amounts do not reconcile or grain fans out, the delivery stops, full stop — we caught a real case where DECIMAL(10,2) versus FLOAT rounding made two models disagree on amounts, and that is exactly a block-the-delivery bug. Cosmetic drift warns: a new status value that is handled, a volume wobble inside tolerance. If everything blocks, people start overriding; if nothing blocks, the gate is decoration.",
+     "And the reconciliation is numeric, stage to stage: rows in, rows out, rows quarantined and why, at every stage. When something breaks at 3 a.m., those counts tell you which stage and what kind of break before you open a single query."
+    ]
+   },
+   "scriptKind": "bespoke",
+   "solution": "Source: freshness, volume vs history, schema contract. Staging: not_null keys, unique grain, accepted values. Mart: relationships, reconciliation sums vs staging. Pre-delivery gate: counts reconcile end to end; failure stops delivery (your DAG Factory pattern). Warn vs block: cosmetic drift warns, money/count breaks block.",
+   "tags": [
+    "data-quality",
+    "dbt",
+    "your-work"
+   ],
    "tech": [
     {
-     "title": "Tests that guard the boundary",
-     "lang": "dbt schema YAML",
      "code": "# models/staging/schema.yml\nmodels:\n  - name: stg_claims\n    columns:\n      - name: claim_id\n        tests: [not_null, unique]\n      - name: encounter_id\n        tests: [not_null]\n      - name: provider_id\n        # A renamed JSON field extracts as NULL, silently.\n        # This test is what turns that into a loud failure.\n        tests: [not_null]\n      - name: encounter_date\n        tests: [not_null]",
      "explain": [
       "These tests exist because of the NULL behavior: if the source renames provider_id, extraction yields NULLs and every downstream number quietly changes. not_null makes the pipeline fail instead.",
       "unique + not_null on claim_id asserts the grain — one row per claim — so a duplication bug upstream is caught at staging, not in a mart."
-     ]
+     ],
+     "lang": "dbt schema YAML",
+     "title": "Tests that guard the boundary"
     },
     {
-     "title": "Source freshness + singular reconciliation test",
-     "lang": "dbt · sources YAML + singular test SQL",
      "code": "# models/staging/sources.yml\nsources:\n  - name: raw\n    tables:\n      - name: claims\n        loaded_at_field: _loaded_at\n        freshness:\n          warn_after:  {count: 6,  period: hour}\n          error_after: {count: 24, period: hour}\n\n-- tests/assert_mart_reconciles.sql\n-- Singular test: passes when it returns NO rows.\nselect 'amount_mismatch' as failure\nwhere abs(\n    (select sum(amount) from {{ ref('mart_claims') }})\n  - (select sum(amount) from {{ ref('stg_claim_services') }})\n) > 0.01",
      "explain": [
       "Freshness guards the source: a stale source fails loudly instead of producing confidently wrong marts.",
       "The singular test expresses what generic tests can't: mart money must tie back to staging money. This is the DECIMAL-vs-FLOAT lesson encoded as a test.",
       "Severity is policy: keys and money are errors that block; cosmetic drift warns. If everything blocks, people override; if nothing blocks, tests are decoration."
-     ]
+     ],
+     "lang": "dbt · sources YAML + singular test SQL",
+     "title": "Source freshness + singular reconciliation test"
     },
     {
-     "title": "Localize it: join both models, flag, count, sample",
-     "lang": "SQL · reconciliation",
      "code": "select\n    case\n        when a.transaction_id is null then 'only in B'\n        when b.transaction_id is null then 'only in A'\n        when a.amount <> b.amount     then 'amount mismatch'\n        else 'match'\n    end                              as verdict,\n    count(*)                         as n,\n    sum(abs(a.amount - b.amount))    as total_diff\nfrom model_a a\nfull outer join model_b b\n    on a.transaction_id = b.transaction_id\ngroup by 1;\n\n-- Then sample the mismatches and READ the pattern:\n-- cent-level differences = rounding, not logic.",
      "explain": [
       "Full outer join, not inner: ids present on only one side are a different bug (filter, dedup, late rows) and an inner join hides them.",
       "The pattern is the diagnosis: tiny cent-level diffs point at rounding/types; big or structured diffs would point at logic or missing rows.",
       "Count and sum the disagreement before sampling — 'how many, how much' is what a stakeholder actually needs."
-     ]
+     ],
+     "lang": "SQL · reconciliation",
+     "title": "Localize it: join both models, flag, count, sample"
     },
     {
-     "title": "Count at every stage; failure stops the delivery",
-     "lang": "Python · Airflow validation task",
      "code": "def validate(cfg, **context):\n    landed      = count_rows(cfg, \"landed\")\n    transformed = count_rows(cfg, \"transformed\")\n    delivered   = count_rows(cfg, \"delivered\")\n\n    # Legitimate differences are accounted explicitly:\n    expected = landed - filtered - deduped - late_held\n    if transformed != expected or delivered != transformed:\n        raise AirflowFailException(\n            f\"count break: landed={landed} \"\n            f\"transformed={transformed} delivered={delivered}\"\n        )\n    # Raising fails the task; the deliver task downstream\n    # never runs. The file does not go out.",
      "explain": [
       "Counts in vs out at every stage turn silent drops and duplications into visible count breaks, with numbers attached to the failure.",
       "Filter, dedup, and late-row cases are subtracted explicitly — that's what makes a count break mean 'bug' instead of 'probably fine'.",
       "Stop-on-failure is the policy decision to defend: a late delivery is a conversation; wrong numbers at a client are a trust event."
-     ]
+     ],
+     "lang": "Python · Airflow validation task",
+     "title": "Count at every stage; failure stops the delivery"
     }
    ],
-   "details": {
-    "title": "DAG Factory + validation gates — exact details",
-    "numbers": [
-     "Pattern per delivery: land → transform → validate → deliver. Same shape, every client.",
-     "Counts at every stage: landed, transformed, delivered — in vs out, with filter/dedup/late subtracted explicitly.",
-     "Fan-out check: rows_out must equal count(distinct grain key). Amount gate: mismatch count = 0.",
-     "Policy: validation failure stops the delivery. No file goes out. Late = conversation; wrong = trust event."
-    ],
-    "names": [
-     "Config per delivery: client, source, grain key (e.g. transaction_id), amount column. New client = config entry, not a hand-built DAG.",
-     "Generation: build_delivery_dag(cfg) in a loop, registered in globals() for Airflow discovery.",
-     "Gate failure: raise (AirflowFailException in the reference) — validate task fails, deliver task downstream never runs.",
-     "Legitimate count changes, named: filtered, deduped, late-held. Anything else breaking counts is a bug.",
-     "Gate set, all three: stage counts, grain/fan-out check, amount reconciliation.",
-     "Proof case: gate caught DECIMAL(10,2) vs FLOAT amount disagreement inside the pipeline, before the client."
-    ],
-    "steps": [
-     "1. Problem: hand-built DAGs drift — one client gets a check another doesn't; 'what does this delivery validate?' has no concrete answer.",
-     "2. Generate DAGs from config: one pattern, checks built into the pattern, identical for every delivery.",
-     "3. Count at every stage; account filter/dedup/late explicitly so a count break unambiguously means bug.",
-     "4. Grain check: rows vs distinct grain keys catches fan-out inflating every amount downstream.",
-     "5. Amount reconciliation before delivery: join models that should agree, count disagreements including one-sided ids.",
-     "6. Stop-on-failure policy, communicated before it bites: stop with counts and a diagnosis, fix, redeliver provably complete.",
-     "7. Keep claims honest: describe pattern and checks concretely; no invented client counts or savings percentages."
-    ],
-    "probes": [
-     {
-      "q": "What does 'validation' concretely mean here?",
-      "a": "“Three gates: row counts at every stage, grain check rows vs distinct keys, amount reconciliation. Failure stops the delivery.”"
-     },
-     {
-      "q": "Counts legitimately change though — filters?",
-      "a": "“Filter, dedup, and late-row cases are subtracted explicitly by name. That's what makes a remaining count break mean bug, not 'probably fine'.”"
-     },
-     {
-      "q": "Why stop the delivery instead of warn?",
-      "a": "“A late delivery is a conversation; wrong numbers at a client are a trust event. A warning in a log nobody reads is decoration.”"
-     },
-     {
-      "q": "Did the gates ever catch anything real?",
-      "a": "“Yes — two models disagreeing on amounts, DECIMAL(10,2) versus FLOAT rounding apart. Caught inside the pipeline, not at the client.”"
-     },
-     {
-      "q": "What if you were overruled on shipping?",
-      "a": "“I'd want the override in writing with the risk stated — that's the other half of pushing back professionally.”"
-     },
-     {
-      "q": "One-line lesson?",
-      "a": "“Make the safe path the default path: one pattern, gates with real counts, clients stop being our QA department.”"
-     }
-    ]
-   }
+   "title": "Data quality: tests, freshness, reconciliation",
+   "topic": "Data quality",
+   "track": "System Design"
   },
   {
    "anchor": "Concept",
@@ -960,6 +960,238 @@
    "title": "Design: marketplace search & availability data platform",
    "topic": "Architecture",
    "track": "System Design"
+  },
+  {
+   "anchor": "Concept",
+   "checks": [
+    "Clarifying questions before boxes: SLAs, volume/retention, lateness, privacy layer",
+    "Lambda rejected for logic drift; Kappa core with batch-as-consumer named",
+    "Dedup: RocksDB keyed state + TTL, Bloom only where approximate is OK, exact dedup before partner export",
+    "Late data: watermarks + side output + reconciliation, not unbounded state",
+    "Backfill: shadow reprocessing + parity checks + atomic swap, live job untouched",
+    "500GB profile: async lookup join + cache, not stream-stream state",
+    "Partner delivery: WAP + manifest/checksums; honesty boundary stated (design drill, gates/reconciliation are the real bridge)"
+   ],
+   "context": "DESIGN DRILL — hypothetical interview prompt, not production experience.\nDo not present Flink / Iceberg / Kafka-at-Netflix-scale as built work.\nBridge only where true: partner-delivery gates, reconciliation,\ndedup/grain discipline from the LiveRamp Airflow delivery work.",
+   "details": {
+    "names": [
+     "Kappa core, batch as a consumer — one Flink codebase; partner export is a batch read over Iceberg, not Lambda's second implementation.",
+     "Kafka partitioned by user_id; Schema Registry at edge; DLQ with payload preserved; Protobuf/Avro events.",
+     "Sink A KV store (Cassandra/DynamoDB/Redis) for capping <5s; Sink B Iceberg on S3, transactional commits tied to checkpoints (exactly-once effect at sink).",
+     "Keyed state + RocksDB + state TTL; event_id dedup key; Bloom only where approximate; MERGE/ROW_NUMBER exact dedup before export.",
+     "Event time vs processing time; watermark; allowed lateness; side output; finality/restatement policy.",
+     "Shadow reprocessing; Write-Audit-Publish (WAP) on Iceberg branch; manifest + checksums; async lookup join + LRU cache."
+    ],
+    "numbers": [
+     "Clarify first: RT SLA (assume <5s capping), partner SLA (daily, e.g. 06:00 UTC), peak volume (assume 1–2M events/sec), raw retention (weeks+ for replay), late cutoff, PII/consent layer. State assumptions; invite correction.",
+     "Dedup state math: 1M events/sec ≈ 86B event_ids/day. 24h TTL in RocksDB across partitions, spilling to SSD — never JVM heap. Bloom filter shrinks RT state ~90% at false-positive cost.",
+     "Watermark ~15 min for jitter; allowed lateness bounded from measured lateness; 12h-late flight events go side-output → Iceberg → daily reconciliation. Finality: day D final at export T, by contract.",
+     "Backfill: 3 weeks shadow-reprocessed in isolation into ad_events_v2; parity = counts, distinct ids, null rates, sum(impressions); atomic view/pointer swap; v1 kept for rollback.",
+     "Profile join: 500GB table never becomes Flink state. Async lookup to KV store + local LRU cache, short TTL; timeout defers enrichment, never blocks capping.",
+     "Partner audit: zero raw PII, consent + suppression applied, count(*) == count(distinct event_id), volume within ±5% of trailing 7-day average, manifest with SHA-256."
+    ],
+    "probes": [
+     {
+      "a": "“Keyed state on event_id in RocksDB, spilling to SSD, with a 24h state TTL bounding memory; seen id drops, new id emits and records. At 1M/sec that's ~86B ids a day across partitions, so TTL and partitioning are the design. Bloom filters can shrink the real-time state ~90% where false positives — dropping a real event — are acceptable for capping counts; partner export dedupes exactly in Iceberg with MERGE/ROW_NUMBER and a distinct-count gate.”",
+      "q": "Deduplicate billions in real time without OOM?"
+     },
+     {
+      "a": "“Event-time processing: watermark ~15 minutes absorbs jitter and lets windows close; allowed lateness bounded from the measured lateness distribution, because holding 24h of window state for every key is a state-cost trap. The 12-hour tail goes via side output into Iceberg; the daily partner job dedupes and reconciles it. Capping tolerates the correction — the ad already showed. Partner numbers have a finality policy: day D final at export time, later arrivals restate or re-export by contract.”",
+      "q": "Phone reconnects 12 hours later — late data?"
+     },
+     {
+      "a": "“Never replay through the live job — contention and consumer lag. Shadow reprocessing: isolated Flink job with fixed code reading raw Iceberg bronze (or tiered Kafka if retention covers it), writing ad_events_v2, parity checks — counts, distinct ids, null rates, impression sums, diff explained by the bug alone — catch up the delta, atomic view/pointer swap, keep v1 for rollback, restate partner exports with a manifest if needed. Raw retention is the prerequisite; without it no architecture saves you.”",
+      "q": "Attribution bug, 3 weeks — backfill in Kappa?"
+     },
+     {
+      "a": "“Reject the stream-stream windowed join — 500GB of state and checkpoint blowup. Async lookup join against the KV store where profiles live, local LRU cache with short TTL for hot users, AsyncDataStream so I/O doesn't block stream threads. Timeout policy: defer enrichment to the lakehouse; never block the capping path. Cache TTL is stated as a freshness decision.”",
+      "q": "Join every click to a 500GB profile table?"
+     },
+     {
+      "a": "“Write-Audit-Publish on Iceberg: write to a staging branch, audit — zero raw PII scan, consent flags and suppression/deletion lists applied, count equals distinct event_id, volume within ±5% of trailing 7-day average — fast-forward main only on pass. Delivery carries a manifest: rows, distinct ids, sums, finality timestamp, SHA-256 checksums, encrypted files. Failure stops delivery. That's the same gate discipline as my production partner deliveries, generalized.”",
+      "q": "Partner SLA and privacy guarantees?"
+     },
+     {
+      "a": "“Lambda duplicates attribution and privacy logic across batch and speed layers and merges them — drift bought for latency. Batch-only fails the stated requirement: frequency capping within seconds is a decision depending on seconds-old data. If that SLA disappeared — daily only — I'd choose batch, and have: at LiveRamp we considered Lambda/Kappa and chose batch on a daily partner SLA with strict dedup/privacy and cost. The SLA picks the architecture.”",
+      "q": "Why not Lambda? Why not batch-only?"
+     },
+     {
+      "a": "“No — precise boundary: my production work is partner-delivery pipelines, Airflow DAG Factory, validation gates, reconciliation, warehouse modeling; event-driven ingestion on Kinesis/Lambda/S3. This Netflix design is reasoning I've drilled to probe depth — dedup state, watermarks, shadow backfills, WAP — and the delivery-gate layer is where it connects to what I've actually run.”",
+      "q": "Have you operated Flink/Iceberg at this scale?"
+     }
+    ],
+    "steps": [
+     "1. Clarifying questions (3 min): SLAs, volume/retention, lateness cutoff, privacy layer. Assumptions stated out loud.",
+     "2. Decision sentence: Kappa-inspired unified stream + lakehouse; classic Lambda rejected for logic drift; batch as consumer for partner export.",
+     "3. Ingestion: edge gateway → Kafka by user_id, schema registry, DLQ accounting (in = processed + dead-lettered).",
+     "4. Flink: tokenize/hash PII + consent in flight, enrich, dedup on event_id with RocksDB state + TTL.",
+     "5. Dual sink: KV counts for <5s capping; Iceberg partitioned tables for analytics, recommendations, exact partner aggregates.",
+     "6. Partner layer: daily batch read, partner schema/tokenization, WAP audit, manifest + SHA-256, encrypted delivery, stop-on-failure.",
+     "7. Late/backfill/join deep dives ready: watermarks + side output; shadow reprocessing + swap; async lookup + cache.",
+     "8. Honesty close: delivery gates/reconciliation are production experience (LiveRamp: considered Lambda/Kappa, chose batch on daily SLA); Netflix-scale streaming is drilled design reasoning."
+    ],
+    "title": "Netflix ad-tier design — numbers, names, probes"
+   },
+   "followUp": null,
+   "highLevel": [
+    "“Clarify first: capping SLA under five seconds, partner delivery daily, one to two million events a second, raw retention, late cutoff, where PII and consent are enforced. Then the decision: Kappa-inspired unified stream, not classic Lambda — two codebases implementing attribution and privacy logic drift apart. Kafka into Flink, privacy and dedup in flight, dual sink: KV store counts for frequency capping, Iceberg lakehouse for exact analytics and partner aggregates. Daily partner export is a batch read over the same tables — batch as a consumer, not a second implementation — gated by Write-Audit-Publish with a manifest. Late data via watermarks and side output; backfills via shadow reprocessing and atomic swap.”"
+   ],
+   "hint": "First 3 minutes: clarifying questions (latency SLAs, events/sec + retention, how late is too late, where PII/consent is enforced). Then decide out loud: Kappa-inspired unified stream (Kafka → Flink → Iceberg + KV store), batch as a read pattern over the same tables for partner exports — not classic Lambda's two codebases. Deep dives they'll push: dedup billions without OOM, 12-hour-late mobile events, 3-week backfill after a logic bug, joining a 500GB profile table, partner SLA + privacy proof.",
+   "id": "design-netflix-ad-tier",
+   "kind": "design-drill",
+   "level": 3,
+   "longSections": [
+    {
+     "heading": "Phase 1 — clarifying questions (first 3 minutes)",
+     "paragraphs": [
+      "“Before drawing a single box, I'd ask four questions, because the answers pick the architecture and I'd rather state assumptions than smuggle them. First, latency SLAs: what is the exact real-time requirement — frequency capping and suppression within five seconds? — and the partner requirement — daily aggregates by, say, 06:00 UTC? Those two numbers, seconds versus daily, are the whole design tension. Second, volume and retention: are we at one to two million events a second at peak, billions a day, and how long must raw events be retained for compliance and replay? Retention decides whether backfills read from Kafka or from the lakehouse. Third, late-arriving data: mobile clients watch offline and flush telemetry hours later — how late can an event arrive before we drop it or route it to a reconciliation path, and are partner numbers final at export or restatable? Fourth, privacy: do we tokenize or hash PII and apply consent flags before data lands in storage, or only at the external partner export layer? GDPR and CCPA answers change where the privacy boundary sits.”",
+      "“If the interviewer waves me on, I state assumptions out loud — under five seconds for capping, daily partner export, one to two million events a second peak, raw retained for weeks, late tail measured in hours, privacy enforced in flight — and design against those, inviting correction. Assumptions stated are senior; assumptions hidden are how designs quietly fail.”"
+     ]
+    },
+    {
+     "heading": "Phase 2 — the decision: Kappa core, batch as a consumer",
+     "paragraphs": [
+      "“My choice, stated before the diagram: a Kappa-inspired unified architecture backed by Apache Iceberg, not traditional Lambda. Lambda's structure — batch layer recomputing correct results, speed layer approximating recent data, serving layer merging — means two implementations of the same ad-attribution and privacy logic. They drift. Every bug exists twice, every logic change ships twice, and the merge layer is where disagreements surface to consumers. For privacy rules especially, two implementations is a compliance liability, not just maintenance cost.”",
+      "“Kappa's answer is one streaming path with history in a retained log and reprocessing by replay. My refinement, and I'd name it explicitly: batch doesn't disappear, it changes jobs. The daily partner export is a batch read over the same Iceberg tables the stream wrote — same logic, same deduped data, different read pattern. Batch as a consumer, not a second codebase. And the honest third option stays on the table: if the seconds-level SLA didn't exist, batch-only would win, as it did in my LiveRamp work where we considered Lambda and Kappa and chose batch on a daily partner SLA. The SLA picks the architecture; here the SLA is seconds, so streaming earns its complexity.”"
+     ]
+    },
+    {
+     "heading": "Data flow: ingestion, unified processing, dual sink, partner layer",
+     "paragraphs": [
+      "“Ingestion and governance: playback and ad clients emit Protobuf or Avro events to an edge gateway into Kafka, partitioned by user_id — that spreads load across partitions and keeps frequency-capping state local to the key that needs it. A Schema Registry is enforced at the edge with compatibility rules, so breaking schema changes are rejected at publish, not discovered in production. Malformed or non-compliant events route immediately to a dead-letter queue with payload preserved. Accounting identity, same as any pipeline I run: events in equals events processed plus events dead-lettered, reconciled continuously. Nothing silently dropped, nothing poison-blocking the stream.”",
+      "“Unified stream processing in Flink: privacy first, in flight — strip or hash PII, tokenize identifiers, apply consent flags before data lands anywhere durable, because raw PII at rest in a lakehouse is a liability you then have to govern forever. Enrich with campaign and user metadata. Deduplicate on event_id. Then two sinks with two different contracts, and naming the contracts is important. Sink A is the real-time path: aggregated ad-view counts into a low-latency KV store — Cassandra, DynamoDB, Redis, EVCache-style — serving suppression and frequency capping inside five seconds. That path is allowed to be approximate; a capping count off by a late event is a minor product imperfection. Sink B is the exact path: clean, partitioned records into Iceberg tables on S3, transactional commits tied to Flink checkpoints, giving an exactly-once effect at the sink — internal analytics, recommendation models, and partner aggregates all read from this. Approximate-and-fast versus exact-and-auditable, deliberately separated.”",
+      "“External partner delivery — the LiveRamp and Nielsen layer — is orchestrated daily, Airflow or Maestro triggering a batch read over Iceberg via Spark or Flink batch mode: partner-specific schema transformations, partner-specific tokenization, strict deduplication proven, privacy audit passed, encrypted files pushed to partner buckets with row-count and checksum validation and a manifest. This layer is closest to my production experience: partner delivery where counts reconcile stage to stage and validation failure stops the delivery. I'll mark the boundary plainly at the end, but the design reasoning for the streaming core I'll defend to probe depth.”"
+     ]
+    },
+    {
+     "heading": "Deep dive 1 — deduplicating billions without running out of memory",
+     "paragraphs": [
+      "“Duplicates are guaranteed: mobile clients retry after lost acknowledgements, so delivery is at-least-once and dedup is our job. The mechanism is Flink keyed state backed by RocksDB, which spills state to local SSD instead of holding it in JVM heap. Key the stream by event_id — or user plus ad plus timestamp bucket where event_id isn't trustworthy — with a state TTL, say twenty-four hours: if the id exists in state, drop the event; otherwise emit it and record the id. TTL is the memory bound, and I'd size it out loud: at a million events a second you're seeing roughly eighty-six billion ids a day across the cluster, so partition count, TTL, and state-backend choice are first-order design decisions, not tuning details.”",
+      "“Where exactness isn't required — the real-time capping path — a Bloom filter in state can shrink the footprint by roughly ninety percent. But I'd name its cost in the same breath: false positives drop real events as if seen. For a capping count, acceptable. For partner aggregates with strict deduplication, disqualifying. So exactness lives where the contract demands it: the lakehouse deduplicates with MERGE or ROW_NUMBER partitioned by event_id keeping the latest, and the export gate proves count equals count-distinct event_id before anything ships. Approximate in the stream, exact at the partner boundary — that's not inconsistency, that's matching mechanism to contract.”"
+     ]
+    },
+    {
+     "heading": "Deep dive 2 — the 12-hour-late phone: event time, watermarks, finality",
+     "paragraphs": [
+      "“A user watches on a flight; the phone reconnects twelve hours later and flushes telemetry. This tests event time versus processing time: the event belongs in yesterday's bucket because that's when it happened, regardless of when we saw it. Flink processes in event time with watermarks — a declaration that data is complete up to a point — set around fifteen minutes to absorb normal network jitter and let windows close. Then allowed lateness, and here's where I'd push back on the naive answer: holding twenty-four hours of window state for every user and ad key to catch rare flight-mode events is a state-cost trap. Bound the lateness from the measured lateness distribution — most events arrive in minutes; the tail is hours — and route anything beyond it through a side output directly into an Iceberg late partition.”",
+      "“Because Iceberg supports partition evolution and ACID merges, the daily partner job picks those late records up, deduplicates, and reconciles without reprocessing the whole stream. Frequency-capping counts can take a compensating correction if the window still matters; usually it no longer does, because the ad already showed — capping tolerates late truth. Partner aggregates get a finality policy, stated by contract: day D numbers are final at export time; arrivals after that restate the next day or trigger a corrected re-export. Freshness versus completeness is a policy decision with a number on it, not a property you hope the system has.”"
+     ]
+    },
+    {
+     "heading": "Deep dive 3 — attribution bug, 3 weeks: shadow reprocessing",
+     "paragraphs": [
+      "“This is Kappa's classic weakness probe, and the answer is not 'just replay' said breezily. Replay is real work with real cost. What you never do is replay three weeks of raw logs through the live production job — resource contention and consumer lag would degrade the real-time path to repair the historical one. Instead, shadow reprocessing: spin up a second, isolated Flink job or cluster with the fixed code; read history from the raw Iceberg bronze table — preferred, because lakehouse retention outlives Kafka's — or from Kafka tiered storage if retention covers three weeks; Flink's unified batch/stream API means it's literally the same codebase running in batch mode. Write corrected results to a shadow table, ad_events_v2.”",
+      "“Then parity checks before anyone trusts it: row counts, distinct event_ids, null rates, sum of impressions by day and partner — and the diff against v1 must be explained by the bug's footprint and nothing else. Catch up the delta that arrived while the shadow ran, then atomically swap the view or table pointer from v1 to v2. Keep v1 for rollback. If partner aggregates already exported are affected, restate them with a manifest of what changed — partners finding out from their own reconciliation is the failure mode. And the prerequisite to state up front: raw retention. If raw events weren't kept, no architecture — Lambda, Kappa, anything — can repair history. Retention is a design requirement, not storage trivia.”"
+     ]
+    },
+    {
+     "heading": "Deep dive 4 — joining a 500GB user-profile table",
+     "paragraphs": [
+      "“Reject the naive design first, explicitly: a stream-stream windowed join holding a five-hundred-gigabyte profile table as Flink state will blow up checkpoints and recovery times. Profile data belongs in a serving store built for point lookups — Cassandra, EVCache, Redis. So: async lookup join. Flink's AsyncDataStream issues lookups without blocking stream threads, with a local LRU cache inside the operator and a short TTL so hot users don't hammer the store. Cache TTL is a freshness decision — profiles change, and I'd state the staleness I'm accepting rather than hide it.”",
+      "“Failure policy is the other half: a lookup timeout must never stall the frequency-capping path. Enrichment is deferrable — the lakehouse record can be enriched later, in batch, exactly. The seconds-level capping decision is not deferrable. Bulkhead them: timeout, emit with enrichment pending, reconcile downstream. Knowing which parts of a design are allowed to be late is as important as the happy-path diagram.”"
+     ]
+    },
+    {
+     "heading": "Deep dive 5 — partner SLA and privacy: Write-Audit-Publish",
+     "paragraphs": [
+      "“For external delivery, Write-Audit-Publish on Iceberg: write the export to a staging branch, run automated audits, fast-forward the main branch only if they pass. The audit set is concrete: zero raw PII leaked, verified by scan; consent flags honored and suppression or deletion lists applied — GDPR erasure has to propagate into aggregates and exports, not just source tables; strict dedup proven, count equals distinct event_id; row counts within, say, five percent of the trailing seven-day average, because volume anomalies are how upstream breakage announces itself. Any failure stops the delivery. Late is a conversation; wrong or non-compliant data at a partner is a trust and legal event.”",
+      "“The delivery itself carries a manifest alongside the payload: record counts, distinct ids, sums, finality watermark timestamp, SHA-256 checksums — cryptographic proof of completeness the partner can verify instead of trusting us. Encrypted files to partner buckets, partner-specific tokenization so no partner can join against another's identifiers. This is the layer where my production experience directly transfers: count-at-every-stage gates, amount and count reconciliation, stop-on-failure, manifests. At LiveRamp the same discipline ran in batch because the SLA was daily; here it runs as the audit stage of a Kappa design because the capping SLA is seconds. Same correctness spine, different freshness engine — and knowing which engine the SLA demands is the architecture judgment being tested.”"
+     ]
+    },
+    {
+     "heading": "Whiteboard order — how I'd draw it, step by step",
+     "paragraphs": [
+      "“If I'm at a whiteboard, the order is part of the answer. Top-left first: the deciding question — what decision changes if data is seconds old — with the two SLAs under it, capping under five seconds, partner delivery daily. Across the top, the clarifying questions and stated assumptions: volume, retention, late cutoff and finality, privacy layer. Then left to right in dependency order: clients to gateway to Kafka, partitioned by user, schema registry and DLQ drawn below ingestion; Flink in the center labeled tokenize and consent, dedup on event_id with RocksDB state and TTL, enrich; two sinks on the right with their contracts written on them — KV store, capping, approximate acceptable; Iceberg, exact and auditable. Bottom-right, partner delivery: batch read, Write-Audit-Publish audit, manifest with checksums, encrypted push, with the stop-on-failure arrow drawn back from the gate. Deep-dive callouts go around the edges only when probed — dedup math, watermarks and side output, shadow backfill, async lookup join — so the main board stays legible. Bottom-left to close: alternatives rejected and why, flip condition, honesty boundary. Memorize the sequence and the board draws itself; the tradeoffs are what you say while drawing.”"
+     ]
+    },
+    {
+     "heading": "Close — cheat sheet and honesty boundary",
+     "paragraphs": [
+      "“Cheat sheet to close: Kappa plus lakehouse — Kafka to Flink to Iceberg plus KV store. State management: RocksDB, state TTL, watermarks, side outputs. Large joins: async lookup plus local cache, never giant stream state. Backfills: isolated shadow job reading raw history, parity checks, atomic swap. Quality and privacy: schema registry and DLQ at ingestion, Write-Audit-Publish before partner export, manifest as proof. Alternatives rejected with reasons: classic Lambda for logic drift, batch-only because seconds-level capping is a real requirement, unbounded allowed lateness for state cost, Bloom filters anywhere exactness is contracted.”",
+      "“And the boundary, plainly: I have not operated Flink or Iceberg at Netflix scale. My production work is partner-delivery pipelines — Airflow DAG Factory, validation gates, reconciliation, warehouse modeling — including considering Lambda and Kappa at LiveRamp and choosing batch when the partner SLA was daily, dedup and privacy were strict, and cost mattered. This design is what flips when the SLA becomes seconds, drilled to the depth you're probing. I'd rather mark that line exactly and be precise inside it than claim a system I haven't run.”"
+     ]
+    }
+   ],
+   "minutes": 45,
+   "prompt": "Design a data ingestion and delivery platform for Netflix's ad-supported tier. Every time a user watches a video or sees an ad, billions of telemetry events are generated globally. Downstream consumers — internal analytics, recommendation models, and external ad-tech measurement partners (similar to LiveRamp or Nielsen) — need this data. Some need real-time suppression / frequency capping within seconds, while external partners need daily, strictly deduplicated, privacy-compliant aggregates. Walk me through the architecture. Would you build this using Lambda or Kappa, and how do you handle scale, late data, and backfills?",
+   "script": null,
+   "scriptKind": "composed",
+   "solution": "Clarify: RT SLA (<5s capping?) vs partner SLA (daily 06:00 UTC?),\n  peak events/sec + raw retention, late-data cutoff, PII/consent layer.\nChoice: Kappa core, batch as a consumer — one Flink codebase,\n  Kafka log + Iceberg lakehouse; partner export is a batch READ\n  over the same tables, not a second implementation (Lambda drift).\nFlow: clients -> edge gateway -> Kafka (schema registry, DLQ)\n  -> Flink (privacy/tokenize, enrich, dedup)\n  -> Sink A: KV store (Cassandra/Dynamo/Redis) frequency capping\n  -> Sink B: Iceberg on S3 (transactional commits)\n  -> daily partner export: WAP checks, manifest + SHA-256, push.\nDedup: keyed state (RocksDB) on event_id + state TTL; Bloom only\n  on the approximate RT path; exact dedup (MERGE/ROW_NUMBER) in\n  the lakehouse before partner export.\nLate: event-time watermarks (~15m) + bounded allowed lateness;\n  very late -> side output -> Iceberg; daily job reconciles.\nBackfill: shadow job, isolated, reads raw Iceberg / tiered Kafka,\n  writes ad_events_v2, parity checks, atomic view/pointer swap.\n500GB join: async lookup join to KV store + local LRU cache,\n  never a windowed stream-stream join holding 500GB of state.\nPrivacy/SLA: Write-Audit-Publish on Iceberg branch; PII scan,\n  consent flags, count vs trailing average; manifest proof.",
+   "tags": [
+    "lambda",
+    "kappa",
+    "netflix",
+    "streaming",
+    "flink",
+    "iceberg",
+    "top-tier"
+   ],
+   "tech": [
+    {
+     "code": "# CLARIFY FIRST (3 min): RT SLA <5s? partner daily 06:00 UTC?\n#   peak 1-2M events/sec? raw retention? late cutoff?\n#   PII/consent enforced at ingest or only at export?\n#\n# clients (playback/ad, Protobuf/Avro)\n#   -> edge gateway -> Kafka (partition by user_id;\n#        Schema Registry enforced; bad events -> DLQ)\n#   -> Flink: tokenize/hash PII, consent flags, enrich,\n#        dedup on event_id (keyed state, RocksDB, TTL)\n#        |-- Sink A: KV store (Cassandra/Dynamo/Redis)\n#        |     ad-view counts -> frequency capping <5s\n#        |-- Sink B: Iceberg on S3 (transactional commits\n#              tied to checkpoints = exactly-once effect)\n#   -> daily partner export (Airflow/Maestro batch READ\n#        over Iceberg; partner schema + tokenization;\n#        WAP checks; manifest + SHA-256; encrypted push)\n#\n# NOT classic Lambda: no second batch implementation of\n# attribution/privacy logic to drift from the stream.\n# Batch here is a read pattern, not a second codebase.",
+     "explain": [
+      "Say the decision sentence first: 'Kappa-inspired unified stream, batch as a consumer.' Then draw. Interviewers grade the decision and its reason — logic drift — before any box.",
+      "Two sinks, two contracts: KV store is approximate-and-fast for capping; Iceberg is exact-and-auditable for partners and analytics. Naming which sink owes which guarantee is the senior move.",
+      "DLQ at the edge with payload preserved: malformed events are accounted, not dropped and not blocking. Count in = count processed + count dead-lettered, reconciled — same discipline as stage counts in batch delivery."
+     ],
+     "lang": "Design sketch · Kafka → Flink → Iceberg + KV store",
+     "title": "The architecture on one board: Kappa core, batch as a consumer"
+    },
+    {
+     "code": "1. TOP-LEFT, deciding question + SLAs:\n     \"What decision changes if data is seconds old?\"\n     capping <5s | partner daily 06:00 UTC\n2. TOP, clarifying Qs: volume 1-2M/sec? retention?\n     late cutoff/finality? PII/consent layer?\n3. LEFT, ingestion: clients -> gateway -> Kafka\n     (by user_id, Schema Registry, DLQ below)\n4. CENTER, Flink: tokenize/consent -> dedup\n     (event_id, RocksDB, TTL) -> enrich\n5. RIGHT, two sinks, contracts labeled:\n     KV store \"capping <5s, approximate OK\"\n     Iceberg  \"exact, auditable, transactional\"\n6. BOTTOM-RIGHT, partner delivery: batch READ ->\n     WAP audit -> manifest+SHA-256 -> encrypted push\n     (stop-on-failure arrow back from the gate)\n7. EDGES, only when probed: dedup math, watermark/\n     side-output, shadow backfill, async lookup join\n8. BOTTOM-LEFT, close: rejected alternatives + why,\n     flip condition, honesty boundary",
+     "explain": [
+      "Rehearse the sequence until the board draws itself: question → SLAs → ingestion → processing → storage/serving → delivery → probes → close. Interviewers follow boards that build in dependency order.",
+      "Label contracts, not just components: 'approximate OK' on the KV sink and 'exact' on Iceberg tells them you know which guarantee each consumer is owed.",
+      "Tradeoff spine to say while drawing: Lambda = logic twice/drift; Kappa = one path + state/watermark cost; batch-only = gate-proven correctness, fails seconds SLA. SLA picks."
+     ],
+     "lang": "Whiteboard order · memorize the sequence, not just the boxes",
+     "title": "Whiteboard walkthrough: draw in this order, from memory"
+    },
+    {
+     "code": "// Real-time path (approximate is acceptable for capping):\nstream.keyBy(e -> e.eventId)          // or user+ad+time bucket\n  .process(new DedupFunction(stateTtl = 24h));\n  // state backend: RocksDB — spills to local SSD,\n  // not JVM heap. Seen event_id -> drop; else emit + record.\n  // Optional Bloom filter in state shrinks footprint ~90%,\n  // at false-positive cost: a real event dropped as \"seen\".\n  // OK for capping counts; NEVER the partner-export proof.\n\n// Partner path (exact, non-negotiable):\nmerge into ad_events_deduped t\nusing (select *, row_number() over (\n         partition by event_id order by ingested_at desc\n       ) as rn from ad_events_raw) s\non t.event_id = s.event_id\nwhen not matched and s.rn = 1 then insert ...;\n-- gate: count(*) == count(distinct event_id) before export",
+     "explain": [
+      "Why duplicates exist: mobile retries after lost acks — at-least-once delivery. Dedup key must be stable across retries: client-generated event_id. No stable id, no dedup; say that.",
+      "State TTL is the memory bound: 24h of event_ids in RocksDB, spilling to SSD. Size it out loud: at 1M events/sec that's ~86B ids/day before TTL expiry across the cluster — which is why partitioning, TTL, and possibly Bloom-on-RT-path are design decisions, not details.",
+      "Bloom false positives drop real events. Acceptable where the consumer is a capping count; disqualifying where the consumer is a partner aggregate with strict dedup. Exactness lives in the lakehouse merge + distinct-count gate."
+     ],
+     "lang": "Flink keyed state · RocksDB · Iceberg MERGE",
+     "title": "Dedup billions without OOM: keyed state, TTL, exact vs approximate"
+    },
+    {
+     "code": "// Event time, not processing time: a flight-mode phone\n// reconnecting 12h later must land in yesterday's bucket.\nWatermarkStrategy\n  .forBoundedOutOfOrderness(Duration.ofMinutes(15))\n  // normal network jitter absorbed; windows can close\n\nwindow.allowedLateness(...)   // BOUNDED, deliberately:\n  // holding 24h of window state for every user/ad key\n  // to catch rare 12h-late events is a state-cost trap.\n  // Choose lateness from measured lateness distribution.\n\nlateEvents = sideOutput(...)  // beyond lateness:\n  // -> append to Iceberg late partition (event_date)\n  // -> daily partner job reads it, dedupes, reconciles\n  // -> capping counts get compensating correction if\n  //    the window still matters; usually it no longer does\n// Finality policy stated: partner numbers for day D are\n// final at export time T; later arrivals restate D+1\n// or trigger a corrected re-export, by contract.",
+     "explain": [
+      "Watermark = declaration of completeness up to a point. 15 minutes absorbs jitter; it does not absorb flights. Don't pretend one number does both jobs.",
+      "The trap answer is 'allowed lateness 24 hours' without costing the state. The senior answer bounds lateness from the measured distribution and routes the tail to the lakehouse, where batch reconciliation is cheap and exact.",
+      "Frequency capping tolerates late corrections — the ad already showed. Partner aggregates do not tolerate silent incompleteness — hence finality policy by contract: final at T, restate or re-export after."
+     ],
+     "lang": "Flink event time · watermarks · Iceberg partitions",
+     "title": "Late data: watermarks, bounded lateness, side output, reconcile"
+    },
+    {
+     "code": "# Bug found in attribution logic, 3 weeks affected.\n# DO NOT replay 3 weeks through the live job:\n#   resource contention + consumer lag on production.\n#\n# 1. Fix code; spin isolated shadow Flink job/cluster.\n# 2. Read raw history: Iceberg bronze (preferred) or\n#    Kafka tiered storage if retention covers 3 weeks.\n#    Flink batch mode = same codebase as streaming.\n# 3. Write ad_events_v2 (shadow table/branch).\n# 4. Parity checks: row counts, distinct event_ids,\n#    null rates, sum(impressions) by day/partner,\n#    diff vs v1 explained by the bug, nothing else.\n# 5. Catch up the delta (events since shadow start),\n#    then atomic swap: view / table pointer v1 -> v2.\n# 6. Keep v1 for rollback; notify partners if exported\n#    aggregates restate, with manifest of what changed.",
+     "explain": [
+      "This is Kappa's classic weakness probe — replay cost. Answer: replay is real, so isolate it. Shadow job, versioned output, parity proof, atomic cutover. Live traffic never competes with the repair.",
+      "Raw retention is what makes this possible: lakehouse bronze outlives Kafka retention. If raw wasn't kept, no architecture saves you — say that as a design requirement up front.",
+      "Parity checks are count-at-every-stage discipline at table scale: the diff between v1 and v2 must be exactly the bug's footprint, explained numerically."
+     ],
+     "lang": "Flink batch/stream unified API · Iceberg versioning",
+     "title": "Backfill after a logic bug: shadow reprocessing, atomic swap"
+    },
+    {
+     "code": "// Join ad clicks to a 500GB user-profile table:\n// REJECT stream-stream windowed join (500GB of state,\n// checkpoint blowup). Instead:\nAsyncDataStream.unorderedWait(stream, lookupFunction)\n  // async lookup join -> KV store (Cassandra/EVCache/Redis)\n  // local LRU cache in operator, short TTL: hot users\n  // don't hammer the store; timeout -> enrich later in\n  // lakehouse, never block the capping path.\n\n// Partner export, Write-Audit-Publish on Iceberg:\nwrite to staging branch -> audit -> fast-forward main\n  audit: zero raw PII (scan), consent flags honored,\n    suppression/deletion list applied,\n    count(*) == count(distinct event_id),\n    volume within +/-5% of trailing 7-day average\n  publish: manifest {rows, distinct ids, sums,\n    watermark/finality timestamp, SHA-256 checksums}\n  -> encrypted files to partner bucket (S3/GCS/SFTP)",
+     "explain": [
+      "Async lookup join: profile data lives in a serving store built for point reads; Flink asks, caches hot keys locally, and never holds the table as state. Cache TTL is a freshness decision — state it.",
+      "Failure policy matters: lookup timeout must not stall capping. Enrichment is deferrable to the lakehouse; the seconds-level decision is not. Bulkhead the two.",
+      "WAP is the batch gate, generalized: write to a branch, audit privacy/dedup/volume, publish only on pass. Manifest gives partners cryptographic proof of completeness — the same trust mechanism as delivery manifests, at Netflix scale."
+     ],
+     "lang": "Flink AsyncDataStream · Iceberg branches · manifest",
+     "title": "500GB profile join + partner privacy: async lookup, Write-Audit-Publish"
+    }
+   ],
+   "title": "Design: Netflix ad-tier ingestion & delivery (Lambda or Kappa?)",
+   "topic": "Architecture",
+   "track": "System Design",
+   "verify": "Design drill, not production experience: do not present Flink / Iceberg / Kafka-at-Netflix-scale as built work. The honest bridge is partner-delivery gates, reconciliation, and dedup/grain discipline — plus the real LiveRamp decision (considered Lambda/Kappa, chose batch on a daily SLA). Say the boundary out loud, then be exact inside it."
   }
  ],
  "generator": {

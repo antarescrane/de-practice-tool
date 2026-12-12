@@ -8,9 +8,9 @@ var LS_KEY = "de-practice-v1";
 var LEVEL_LABEL = { 1: "Basics", 2: "Core", 3: "Top-tier" };
 var RATING_LABEL = { rough: "Rough", getting: "Getting there", solid: "Solid" };
 
-var LIBRARY = [];          // all exercises (231)
+var LIBRARY = [];          // all exercises (233)
 var BY_ID = {};
-var RESUME = [];           // 14 resume bullets, separate from the 231 exercises
+var RESUME = [];           // 14 resume bullets, separate from the 233 exercises
 var RESUME_BY_ID = {};
 var CONCEPTS = [];
 var CONCEPT_BY_ID = {};
@@ -194,7 +194,8 @@ function detailHTML(ex, mode) {
     + (ex.track === "Stories" && ex.story ? '<p class="muted">' + esc(ex.track.toUpperCase()) + ' · ' + esc(ex.topic) + ' · ' + esc(LEVEL_LABEL[ex.level] || "") + ' · ~' + esc(ex.minutes) + ' min · tell this story: ' + esc(ex.story) + '</p>' : '')
     + '<p>' + esc(ex.prompt) + '</p>'
     + (ex.track === "Stories" ? '<p>Tell it out loud first — about two minutes, Situation → Task → Action → Result. Then reveal the sample STAR answer and compare: same story, check your numbers and your ending. The reveal has three lengths — high-level (under a minute), standard, and really deep — plus the technical reference, the SQL/code behind the story, underneath.</p>' : '')
-    + (ex.highLevel && ex.track !== "Stories" ? '<p>This is your real work — answer it like you\'d say it in the room. The reveal has three lengths — high-level (under a minute), the standard script, and a really deep version written out in full — plus the technical reference: the actual queries/code visualized underneath.</p>' : '');
+    + (ex.kind === "design-drill" ? '<p>Design drill — hypothetical interview prompt, not production experience. The reveal has three lengths — high-level (under a minute), the standard script, and a really deep version written out in full — plus the technical reference underneath.</p>' : '')
+    + (ex.highLevel && ex.track !== "Stories" && ex.kind !== "design-drill" ? '<p>This is your real work — answer it like you\'d say it in the room. The reveal has three lengths — high-level (under a minute), the standard script, and a really deep version written out in full — plus the technical reference: the actual queries/code visualized underneath.</p>' : '');
   if (ex.context) {
     h += '<h4>Schema / context</h4><pre class="context">' + esc(ex.context) + '</pre>';
   }
@@ -314,7 +315,8 @@ function scriptHTML(ex, length) {
   var s = composeScript(ex);
   var fu = followUpsFor(ex);
   var isRealWork = !!(ex.highLevel && ex.longSections);
-  var h = '<div class="script"><h4>Interview script — say it like this' + (s.bespoke ? ' <span class="muted">(from your real work)</span>' : '') + '</h4>';
+  var h = '<div class="script"><h4>' + (ex.kind === "design-drill" ? 'Design drill script — say it like this (hypothetical, not claimed experience)' : 'Interview script — say it like this' + (s.bespoke ? ' <span class="muted">(from your real work)</span>' : '')) + '</h4>';
+  if (ex.kind === "design-drill" && ex.verify) h += '<div class="callout"><b>Honesty boundary — say it in the room</b> ' + esc(ex.verify) + '</div>';
   if (isRealWork) {
     h += lengthToggleHTML(length,
         "High-level · ~" + spokenSeconds(ex.highLevel) + "s",
@@ -836,7 +838,7 @@ function renderResume() {
   var roles = [];
   visible.forEach(function (b) { if (roles.indexOf(b.role) === -1) roles.push(b.role); });
   var h = '<h2>Resume deep-dive</h2>'
-    + '<p class="muted">Every bullet across all three resume versions — ' + RESUME.length + ' unique bullets, separate from the 231 exercises. Open one and you get the bullet verbatim, the story at three lengths — high-level (under a minute), standard, really deep — the technical reference, the memorize-this sheet, and the hardest probes an interviewer can make on it. Say it out loud, then rate it. Bullets marked <strong>needs your specifics</strong> have bracketed slots only you can fill — fill them before claiming those numbers.</p>'
+    + '<p class="muted">Every bullet across all three resume versions — ' + RESUME.length + ' unique bullets, separate from the 233 exercises. Open one and you get the bullet verbatim, the story at three lengths — high-level (under a minute), standard, really deep — the technical reference, the memorize-this sheet, and the hardest probes an interviewer can make on it. Say it out loud, then rate it. Bullets marked <strong>needs your specifics</strong> have bracketed slots only you can fill — fill them before claiming those numbers.</p>'
     + '<p class="muted">' + solidCount + ' / ' + RESUME.length + ' bullets solid · ' + verifyCount + ' need your specifics · '
     + Math.round((solidCount / RESUME.length) * 100) + '%</p>'
     + '<div class="progress" role="progressbar" aria-valuenow="' + solidCount + '" aria-valuemin="0" aria-valuemax="' + RESUME.length + '" aria-label="' + solidCount + ' of ' + RESUME.length + ' resume bullets solid"><div style="width:' + (solidCount / RESUME.length * 100) + '%"></div></div>'
@@ -1066,7 +1068,7 @@ function renderConcepts() {
     return true;
   });
   var h = '<h2>Concepts</h2>'
-    + '<p class="muted">The ideas underneath the stories. Stories teach you to tell it; this teaches the concept, so when they probe — “why broadcast? when does that break?” — you have the mechanism, not just the anecdote. Plain English first, then how it works, a small example, when it breaks, the probe they\'ll ask, and links back to your story and drills. Cards marked <strong>learn it, don\'t claim it</strong> aren\'t in your recorded work — know them, don\'t pretend you built them.</p>'
+    + '<p class="muted">The ideas underneath the stories. Stories teach you to tell it; this teaches the concept, so when they probe — “why broadcast? when does that break?” — you have the mechanism, not just the anecdote. Plain English first, then how it works, a small example, when it breaks, the probe they\'ll ask, and links back to your story and drills. Deep cards are structured like a textbook chapter: intuition first, anchored to your real story, then mechanism, a memorizable rehearsal spine, tradeoffs, a whiteboard sequence, and probes last — learn in that order, one idea at a time. Cards marked <strong>learn it, don\'t claim it</strong> aren\'t in your recorded work — know them, don\'t pretend you built them.</p>'
     + '<p class="muted">' + solidCount + ' / ' + CONCEPTS.length + ' concepts solid · '
     + (CONCEPTS.length ? Math.round((solidCount / CONCEPTS.length) * 100) : 0) + '%</p>'
     + '<div class="progress" role="progressbar" aria-valuenow="' + solidCount + '" aria-valuemin="0" aria-valuemax="' + CONCEPTS.length + '" aria-label="' + solidCount + ' of ' + CONCEPTS.length + ' concepts solid"><div style="width:' + (CONCEPTS.length ? solidCount / CONCEPTS.length * 100 : 0) + '%"></div></div>'
@@ -1104,7 +1106,7 @@ function renderConcepts() {
         + '<span class="resume-card-title">' + esc(c.title) + '</span>'
         + '<span class="resume-card-bullet concept-plain-clamp">' + esc(c.plain) + '</span>'
         + '<span class="resume-card-meta">'
-        + (c.inYourWork ? '<span class="ready">in your work — story linked</span>' : '<span class="needs">learn it, don\'t claim it</span>')
+        + (c.workNote ? '<span class="ready">considered in your work — batch chosen; Kappa design is practice</span>' : c.inYourWork ? '<span class="ready">in your work — story linked</span>' : '<span class="needs">learn it, don\'t claim it</span>')
         + ' · <span class="badge ' + (st === "never" ? "" : st) + '">' + esc(badge) + '</span>'
         + '</span></button>';
     });
@@ -1154,20 +1156,48 @@ function conceptDetailHTML(c, backLabel) {
   var h = '<div class="focus concept-detail">'
     + '<button type="button" data-concept-back>← ' + esc(backLabel) + '</button>'
     + '<p class="muted">' + esc(c.group.toUpperCase()) + ' · '
-    + (c.inYourWork ? 'IN YOUR WORK — STORY LINKED BELOW' : 'CONCEPT — LEARN IT, DON\'T CLAIM IT') + '</p>'
+    + (c.workNote ? esc(c.workNote) : c.inYourWork ? 'IN YOUR WORK — STORY LINKED BELOW' : 'CONCEPT — LEARN IT, DON\'T CLAIM IT') + '</p>'
     + '<h3>' + esc(c.title) + '</h3>';
   if (a.rating) {
     h += '<p class="muted">last: ' + esc(RATING_LABEL[a.rating].toLowerCase())
       + (a.count ? ' · ' + a.count + ' attempt' + (a.count === 1 ? '' : 's') : '') + '</p>';
   }
-  h += '<h4>IN PLAIN ENGLISH — SAY THIS FIRST</h4><p>' + esc(c.plain) + '</p>'
-    + '<h4>HOW IT WORKS</h4>'
+  h += '<h4>IN PLAIN ENGLISH — SAY THIS FIRST</h4><p>' + esc(c.plain) + '</p>';
+  if ((c.rehearsal || []).length) {
+    h += '<div class="callout blue"><strong>HOW TO LEARN THIS CHAPTER — IN ORDER, ONE IDEA AT A TIME</strong><ol>'
+      + '<li>Intuition first: the plain-English box above. If you can say that sentence, you have the idea; everything below is depth on it.</li>'
+      + '<li>Anchor to your real story linked at the bottom — the decision you actually made — before the hypothetical version.</li>'
+      + '<li>Mechanism: how it works + the worked example. Read slowly; each term is defined where it first appears.</li>'
+      + '<li>Memorize the rehearsal spine — five exact lines, in order. That\'s the interview skeleton.</li>'
+      + '<li>Tradeoffs: compare every option on every dimension until you can say what flips the decision.</li>'
+      + '<li>Whiteboard: draw it in the given order, from memory, talking while you draw.</li>'
+      + '<li>Probes last: answer each out loud before revealing. Rate yourself honestly; revisit Rough ones.</li>'
+      + '</ol></div>';
+  }
+  h += '<h4>HOW IT WORKS</h4>'
     + (c.explain || []).map(function (para) { return '<p>' + esc(para) + '</p>'; }).join("")
     + '<div class="callout blue"><strong>MENTAL MODEL</strong> ' + esc(c.mentalModel) + '</div>'
     + '<h4>SEE IT — SMALL EXAMPLE</h4>'
     + '<p class="tech-lang">' + esc(c.example.lang) + '</p>'
     + '<pre class="tech-code">' + esc(c.example.code) + '</pre>'
     + '<ul>' + (c.example.walkthrough || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("") + '</ul>'
+    + ((c.rehearsal || []).length
+        ? '<h4>REHEARSAL SPINE — MEMORIZE THESE LINES, IN ORDER</h4>'
+          + c.rehearsal.map(function (r) { return '<p class="probe-q">' + esc(r.label) + '</p><p>' + esc(r.script) + '</p>'; }).join("")
+        : '')
+    + ((c.tradeoffs || []).length
+        ? '<h4>TRADEOFFS — COMPARE ON EVERY DIMENSION</h4>'
+          + c.tradeoffs.map(function (t) {
+              return '<p class="probe-q">' + esc(t.dimension) + '</p><ul>'
+                + (t.options || []).map(function (o) { return '<li><strong>' + esc(o.name) + ':</strong> ' + esc(o.verdict) + '</li>'; }).join("")
+                + '</ul>';
+            }).join("")
+        : '')
+    + ((c.whiteboard || []).length
+        ? '<h4>WHITEBOARD WALKTHROUGH — DRAW IN THIS ORDER</h4><ol>'
+          + c.whiteboard.map(function (w) { return '<li>' + esc(String(w).replace(/^\d+\.\s*/, "")) + '</li>'; }).join("")
+          + '</ol>'
+        : '')
     + '<div class="use-breaks"><div><h4>USE IT WHEN</h4><ul>'
     + (c.useWhen || []).map(function (line) { return '<li>' + esc(line) + '</li>'; }).join("")
     + '</ul></div><div><h4>IT BREAKS WHEN</h4><ul>'

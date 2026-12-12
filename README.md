@@ -1,6 +1,6 @@
 # DE Practice Tool (static copy)
 
-Static, browser-only copy of the Muse-hosted DE Practice Tool — the same 231
+Static, browser-only copy of the Muse-hosted DE Practice Tool — the same 233
 exercises, for GitHub Pages. No build step, no server, no code execution.
 
 ## What's in here
@@ -11,12 +11,12 @@ exercises, for GitHub Pages. No build step, no server, no code execution.
 - `data/*.json` — one file per track (sql, python, spark, modeling, design,
   stories, dsa), `generator.json` (shared script-composition material:
   anchor closes, framing/hint templates, concept-boundary paragraph), and
-  `resume.json` (the 14 resume bullets — separate from the 231 exercises),
-  and `concepts.json` (the 27 concept cards — also separate from the 231)
+  `resume.json` (the 14 resume bullets — separate from the 233 exercises),
+  and `concepts.json` (the 27 concept cards — also separate from the 233)
 
-231 exercises, 93 Top-tier (difficulty level 3), **plus 14 resume bullets**
+233 exercises, 95 Top-tier (difficulty level 3), **plus 14 resume bullets**
 in the Resume tab and **27 concepts** in the Concepts tab. Neither the
-bullets nor the concepts are part of the 231 exercise count. Top-tier is defined by
+bullets nor the concepts are part of the 233 exercise count. Top-tier is defined by
 **level**, not by the literal `"top-tier"` tag — only 56 exercises carry that
 tag (the 36 top-tier-set exercises use `"top-tier-set"` / `"netflix-airbnb-bar"`
 instead, and `sql-cdc-merge` has no such tag). The ★ Top-tier filter keys off
@@ -32,7 +32,7 @@ level 3, so the counts agree.
   bullets-solid progress (x/14) and the next bullet to drill, and a Concepts
   card below it shows concepts-solid progress (x/27) and the next concept
   to learn.
-- **Library** — all 231 exercises with search, track/topic/level filters, and
+- **Library** — all 233 exercises with search, track/topic/level filters, and
   a ★ Top-tier filter.
 - **Resume** — every bullet across all three resume versions: 14 unique
   bullets, grouped by role, each verbatim (with cross-version wordings).
@@ -57,8 +57,16 @@ level 3, so the counts agree.
   with walkthrough, when to use it and when it breaks, a ~30-second say-it
   version, the interview probe with its exact answer hidden until reveal,
   and links back to the story, resume bullet, and drills where it appears.
-  Lambda/Kappa and CAP are marked "learn it, don't claim it"; the other 25
-  tie to recorded work. Story/exercise and resume-bullet pages show
+  CAP is marked "learn it, don't claim it"; Lambda/Kappa is a deep
+  textbook-style card (plain-English intuition anchored to the real
+  LiveRamp story, mechanism, memorizable rehearsal spine, tradeoff
+  comparison, whiteboard sequence, probes last) labeled "considered in
+  your work — batch chosen; Kappa design is practice" — the LiveRamp
+  story is considered Lambda/Kappa and chose batch (daily partner SLA,
+  strict dedup/privacy, cost; volumes bracketed slots, no streaming
+  build claimed), and the Netflix ad-tier prompt is a separate,
+  clearly-labeled hypothetical design drill (Kappa core:
+  Kafka → Flink → Iceberg + KV store, batch as a consumer). Story/exercise and resume-bullet pages show
   "Concepts behind this" chips that open the concept as an overlay without
   losing your place. Rough / Getting there / Solid rating and a practice
   note per concept, both saved in localStorage. Search, group and status
@@ -83,13 +91,13 @@ level 3, so the counts agree.
   DECIMAL(10,2) vs FLOAT, DAG Factory counts at every stage, CDC
   land-dedupe-merge-flag-deletes, Medallion-style layers≠environments).
   Concept exercises are labeled "learn, don't claim". Stories are rehearsal,
-  not scaffolds: each of the 19 Stories items is an interviewer question, and
+  not scaffolds: each of the 20 Stories items is an interviewer question, and
   Reveal sample STAR answer shows the entire first-person story (Situation,
   Task, Action, Result) ready to tell verbatim, with "Same story also
   answers" links reusing the same story across questions. A few STARs contain
   a bracketed "make it yours" slot only Shawn can fill.
-- **Three lengths + technical reference** — all 19 Stories questions, all 19
-  real-work exercises, and all 14 resume bullets reveal at three lengths:
+- **Three lengths + technical reference** — all 20 Stories questions, all 19
+  real-work exercises, and the Netflix ad-tier design drill, and all 14 resume bullets reveal at three lengths:
   High-level (~35–45 seconds, elevator telling), Standard (~2 min, the
   default), and Really deep (full ~5-minute telling written out in full —
   the claims story labels itself ~7 min from its actual word count). Under
@@ -116,7 +124,7 @@ without it.
 cd de-practice-tool
 git init
 git add .
-git commit -m "DE Practice Tool — static copy (231 exercises)"
+git commit -m "DE Practice Tool — static copy (233 exercises)"
 git remote add origin https://github.com/antarescrane/de-practice-tool.git
 git push -u origin main
 ```
@@ -143,7 +151,8 @@ entries also carry `story` (the tell-this-story label), `highLevel[]`
 `tech[]` (`{title, lang, code, explain[]}` technical reference blocks),
 optional `details` (memorize-this sheet: `{title, numbers[], names[],
 steps[], probes[{q, a}]}`), `verify` ("make it yours" text or `null`), and
-`alsoFits[]` (`{label, id}` same-story links). The 19 real-work exercises
+`alsoFits[]` (`{label, id}` same-story links). The 19 real-work exercises (plus the Netflix ad-tier design drill,
+`kind: "design-drill"` with an honesty-boundary `verify`)
 carry the same `highLevel[]` / `longSections[]` / `tech[]` / `details`
 fields; their standard length is the composed interview script.
 `data/resume.json` holds `bullets[]`: `id`, `role`, `title`, `bullet`
@@ -155,7 +164,11 @@ fields; their standard length is the composed interview script.
 `group`, `plain`, `explain[]`, `mentalModel`, `example`
 (`{lang, code, walkthrough[]}`), `useWhen[]`, `breaksWhen[]`,
 `probes[]` (`{q, a}`), `sayIt`, `inYourWork` (false = "learn it, don't
-claim it"), `drills[]` and `bullets[]` (`{id, label}` links; story links
+claim it"), optional `workNote` (overrides that label, e.g.
+Lambda/Kappa), optional `rehearsal[]` (`{label, script}` spine),
+`tradeoffs[]` (`{dimension, options[{name, verdict}]}`) and
+`whiteboard[]` (ordered steps; a learning-path box renders when
+`rehearsal` is present), `drills[]` and `bullets[]` (`{id, label}` links; story links
 are `story-*` drill ids), and `related[]` (read-next concept ids). The
 "Concepts behind this" chips are the inverse index over `drills` +
 `bullets`.

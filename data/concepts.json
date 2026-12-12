@@ -1,11 +1,4 @@
 {
- "groups": [
-  "Spark & distributed compute",
-  "Snowflake & SQL",
-  "Pipelines & reliability",
-  "Modeling",
-  "Streaming & system design"
- ],
  "concepts": [
   {
    "breaksWhen": [
@@ -865,47 +858,17 @@
    ]
   },
   {
-   "id": "concept-dynamic-tables-incremental",
-   "title": "Incremental models and dynamic tables",
-   "group": "Snowflake & SQL",
-   "plain": "Instead of rebuilding a whole table every run, incremental processing only touches new/changed rows; Snowflake dynamic tables automate that refresh to a target freshness lag.",
-   "explain": [
-    "A full-refresh dbt model rebuilds everything each run — simple and correct, but cost grows with table size. An incremental model processes only rows newer than a watermark (with a lookback window for late data) and merges them in. The trade: you own the merge logic, late-arriving updates, and delete handling, and a bug compounds silently because old rows are never recomputed. Periodic full refresh / reconciliation is the safety net.",
-    "Dynamic tables move that machinery into Snowflake: you declare the query and a target lag ('keep this within 1 hour of source'), and Snowflake refreshes incrementally where it can, full-refreshing when the query shape forces it. In your stack, Fivetran lands data, dbt models transform it (some full refresh), and dynamic tables serve fresher marts. The interview point is choosing per model: full refresh where it's cheap and correctness-critical, incremental/dynamic where volume or freshness demands it — and knowing incremental's failure modes either way."
-   ],
-   "mentalModel": "Repainting the whole house nightly versus touching up only the scuffs — cheaper, until you miss a scuff and it stays missed. Dynamic tables hire the painter and just specify 'keep it fresh within the hour.'",
-   "example": {
-    "lang": "dbt + Snowflake · incremental with lookback, dynamic table",
-    "code": "-- dbt incremental: only new rows, with a 3-day lookback\n-- so late-arriving updates still get merged.\n{{ config(materialized='incremental', unique_key='claim_id') }}\n\nSELECT * FROM {{ ref('stg_claims') }}\n{% if is_incremental() %}\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM {{ this }})\n{% endif %}\n\n-- Snowflake dynamic table: declare query + freshness,\n-- Snowflake handles the incremental refresh.\nCREATE DYNAMIC TABLE mart_claims_daily\n  TARGET_LAG = '1 hour'\n  WAREHOUSE = transform_wh\nAS\nSELECT encounter_date, provider_id, count(*) AS claims\nFROM stg_claims\nGROUP BY 1, 2;",
-    "walkthrough": [
-     "is_incremental() switches the model from full build (first run) to merge-new-rows mode.",
-     "The lookback window reprocesses recent days so late updates land — sized to how late data actually arrives.",
-     "unique_key drives the merge: matched rows update instead of duplicating.",
-     "TARGET_LAG is a freshness contract; Snowflake chooses incremental vs full refresh per change."
-    ]
-   },
-   "useWhen": [
-    "Large fact tables where full refresh cost/time dominates and changes are append/update by key.",
-    "Freshness requirements tighter than the batch schedule — dynamic tables with a target lag.",
-    "Fivetran-style landed data feeding marts that consumers want near-current."
-   ],
    "breaksWhen": [
     "Late data beyond the lookback window: updates silently never merge. Size lookback from real lateness, reconcile periodically.",
     "Deletes in source: incremental append/merge misses them unless CDC/delete flags feed the model.",
     "Query shapes dynamic tables can't refresh incrementally (certain joins/aggregations): silent full refreshes, cost surprise."
    ],
-   "probes": [
+   "bullets": [
     {
-     "q": "Incremental or full refresh — how do you choose?",
-     "a": "Full refresh when it's cheap enough: simplest and self-healing, every run recomputes truth. Incremental when volume makes full refresh too slow or expensive, accepting that I own merge logic, lookback sizing for late data, and delete handling — plus periodic reconciliation because incremental errors compound. Dynamic tables are the managed version: declare target lag and let Snowflake refresh, watching for query shapes that force full refresh."
-    },
-    {
-     "q": "What silently breaks incremental models?",
-     "a": "Late data outside the lookback, source deletes, and schema changes. All three leave the target confidently wrong. Defenses: lookback sized from observed lateness, delete flags from CDC, tests on the boundary, and a scheduled full-refresh reconciliation to catch drift."
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
     }
    ],
-   "sayIt": "Full refresh recomputes truth and is my default when affordable. Incremental and dynamic tables process only changes for volume or freshness, at the cost of owning lookbacks, deletes, and reconciliation. In my stack that's Fivetran landing, dbt transforming, dynamic tables serving fresher marts.",
-   "inYourWork": true,
    "drills": [
     {
      "id": "pipe-dbt-incremental",
@@ -920,60 +883,64 @@
      "label": "Late-arriving data"
     }
    ],
-   "bullets": [
+   "example": {
+    "code": "-- dbt incremental: only new rows, with a 3-day lookback\n-- so late-arriving updates still get merged.\n{{ config(materialized='incremental', unique_key='claim_id') }}\n\nSELECT * FROM {{ ref('stg_claims') }}\n{% if is_incremental() %}\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM {{ this }})\n{% endif %}\n\n-- Snowflake dynamic table: declare query + freshness,\n-- Snowflake handles the incremental refresh.\nCREATE DYNAMIC TABLE mart_claims_daily\n  TARGET_LAG = '1 hour'\n  WAREHOUSE = transform_wh\nAS\nSELECT encounter_date, provider_id, count(*) AS claims\nFROM stg_claims\nGROUP BY 1, 2;",
+    "lang": "dbt + Snowflake · incremental with lookback, dynamic table",
+    "walkthrough": [
+     "is_incremental() switches the model from full build (first run) to merge-new-rows mode.",
+     "The lookback window reprocesses recent days so late updates land — sized to how late data actually arrives.",
+     "unique_key drives the merge: matched rows update instead of duplicating.",
+     "TARGET_LAG is a freshness contract; Snowflake chooses incremental vs full refresh per change."
+    ]
+   },
+   "explain": [
+    "A full-refresh dbt model rebuilds everything each run — simple and correct, but cost grows with table size. An incremental model processes only rows newer than a watermark (with a lookback window for late data) and merges them in. The trade: you own the merge logic, late-arriving updates, and delete handling, and a bug compounds silently because old rows are never recomputed. Periodic full refresh / reconciliation is the safety net.",
+    "Dynamic tables move that machinery into Snowflake: you declare the query and a target lag ('keep this within 1 hour of source'), and Snowflake refreshes incrementally where it can, full-refreshing when the query shape forces it. In your stack, Fivetran lands data, dbt models transform it (some full refresh), and dynamic tables serve fresher marts. The interview point is choosing per model: full refresh where it's cheap and correctness-critical, incremental/dynamic where volume or freshness demands it — and knowing incremental's failure modes either way."
+   ],
+   "group": "Snowflake & SQL",
+   "id": "concept-dynamic-tables-incremental",
+   "inYourWork": true,
+   "mentalModel": "Repainting the whole house nightly versus touching up only the scuffs — cheaper, until you miss a scuff and it stays missed. Dynamic tables hire the painter and just specify 'keep it fresh within the hour.'",
+   "plain": "Instead of rebuilding a whole table every run, incremental processing only touches new/changed rows; Snowflake dynamic tables automate that refresh to a target freshness lag.",
+   "probes": [
     {
-     "id": "resume-dbt-dynamic-dq",
-     "label": "dbt models, dynamic tables, validation"
+     "a": "Full refresh when it's cheap enough: simplest and self-healing, every run recomputes truth. Incremental when volume makes full refresh too slow or expensive, accepting that I own merge logic, lookback sizing for late data, and delete handling — plus periodic reconciliation because incremental errors compound. Dynamic tables are the managed version: declare target lag and let Snowflake refresh, watching for query shapes that force full refresh.",
+     "q": "Incremental or full refresh — how do you choose?"
+    },
+    {
+     "a": "Late data outside the lookback, source deletes, and schema changes. All three leave the target confidently wrong. Defenses: lookback sized from observed lateness, delete flags from CDC, tests on the boundary, and a scheduled full-refresh reconciliation to catch drift.",
+     "q": "What silently breaks incremental models?"
     }
    ],
    "related": [
     "concept-cdc-merge",
     "concept-watermarks-late-data",
     "concept-idempotency"
+   ],
+   "sayIt": "Full refresh recomputes truth and is my default when affordable. Incremental and dynamic tables process only changes for volume or freshness, at the cost of owning lookbacks, deletes, and reconciliation. In my stack that's Fivetran landing, dbt transforming, dynamic tables serving fresher marts.",
+   "title": "Incremental models and dynamic tables",
+   "useWhen": [
+    "Large fact tables where full refresh cost/time dominates and changes are append/update by key.",
+    "Freshness requirements tighter than the batch schedule — dynamic tables with a target lag.",
+    "Fivetran-style landed data feeding marts that consumers want near-current."
    ]
   },
   {
-   "id": "concept-idempotency",
-   "title": "Idempotency (safe to re-run)",
-   "group": "Pipelines & reliability",
-   "plain": "An idempotent pipeline produces the same result whether it runs once or five times — retries, backfills, and double-deliveries stop being incidents.",
-   "explain": [
-    "Pipelines fail mid-run and get retried; files get delivered twice; someone re-runs yesterday's load. If each run appends blindly, every retry duplicates data. Idempotency means the write is keyed: merge/upsert by primary key, overwrite the target partition for that date, or dedupe on an idempotency key — so run N+1 lands exactly where run N did. It's the property that makes Airflow retries, backfills, and at-least-once delivery safe.",
-    "Design for it at the sink, not by hoping the source delivers once. Deterministic output paths (partition by logical date, overwrite), MERGE by key, and 'delete the slice, then insert the slice' transactions are the standard shapes. The test: run the same load twice in a row and diff the table. If it changed, it's not idempotent, whatever the code comments say."
-   ],
-   "mentalModel": "Pressing the elevator button five times: the elevator still comes once. A non-idempotent pipeline sends five elevators — and bills you for each.",
-   "example": {
-    "lang": "SQL + Airflow thinking · overwrite-the-slice",
-    "code": "-- Idempotent daily load: replace exactly one date's slice.\n-- Re-running 2026-01-15 any number of times = same table.\nBEGIN;\nDELETE FROM mart_deliveries\nWHERE delivery_date = '2026-01-15';          -- the logical date\n\nINSERT INTO mart_deliveries\nSELECT ... FROM staging_deliveries\nWHERE delivery_date = '2026-01-15';\nCOMMIT;\n\n-- Same idea, key-based: MERGE/upsert by primary key\n-- (see CDC). Same idea, files: write to a deterministic\n-- path per logical date and overwrite, never append\n-- to a shared file.",
-    "walkthrough": [
-     "The logical date (the date the data is for) keys the slice — not the wall-clock run time.",
-     "Delete-then-insert inside one transaction: readers never see the half-loaded state.",
-     "Retries and backfills become boring: re-run the date, get the same slice.",
-     "Counts at each stage (your DAG Factory gates) prove the re-run landed the same numbers."
-    ]
-   },
-   "useWhen": [
-    "Every pipeline sink, by default: retries and backfills are certainties, not edge cases.",
-    "At-least-once sources (queues, file drops, API polls) where duplicates are expected.",
-    "Client deliveries: re-sending a corrected file for a date must replace, not duplicate."
-   ],
    "breaksWhen": [
     "Append-only sinks with no key: duplicates accumulate silently.",
     "Using run timestamp instead of logical date: a retry writes a different slice than the original.",
     "Non-deterministic transforms (now(), random) inside the load: re-runs legitimately differ."
    ],
-   "probes": [
+   "bullets": [
     {
-     "q": "What does idempotent mean for a pipeline, and how do you achieve it?",
-     "a": "Running it twice produces the same result as running it once. I achieve it at the sink: overwrite the logical date's partition, or MERGE by primary key, with deterministic paths — never blind appends. That makes Airflow retries, backfills, and duplicate deliveries safe. The test is literal: run the load twice and diff."
+     "id": "resume-dag-factory",
+     "label": "Airflow DAG Factory deliveries"
     },
     {
-     "q": "Where does idempotency break down?",
-     "a": "Append-only sinks, wall-clock timestamps baked into rows, and side effects outside the transaction — an email or file sent before the failure can't be unsent. For deliveries, deterministic file naming per logical date plus overwrite semantics keeps re-sends safe."
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
     }
    ],
-   "sayIt": "Idempotent means re-running produces the same result: overwrite the date's slice or merge by key, keyed on logical date. It's what makes retries and backfills boring instead of dangerous, and I test it by running the load twice.",
-   "inYourWork": true,
    "drills": [
     {
      "id": "design-idempotency-keys",
@@ -988,64 +955,64 @@
      "label": "SFTP delivery failure mid-run"
     }
    ],
-   "bullets": [
+   "example": {
+    "code": "-- Idempotent daily load: replace exactly one date's slice.\n-- Re-running 2026-01-15 any number of times = same table.\nBEGIN;\nDELETE FROM mart_deliveries\nWHERE delivery_date = '2026-01-15';          -- the logical date\n\nINSERT INTO mart_deliveries\nSELECT ... FROM staging_deliveries\nWHERE delivery_date = '2026-01-15';\nCOMMIT;\n\n-- Same idea, key-based: MERGE/upsert by primary key\n-- (see CDC). Same idea, files: write to a deterministic\n-- path per logical date and overwrite, never append\n-- to a shared file.",
+    "lang": "SQL + Airflow thinking · overwrite-the-slice",
+    "walkthrough": [
+     "The logical date (the date the data is for) keys the slice — not the wall-clock run time.",
+     "Delete-then-insert inside one transaction: readers never see the half-loaded state.",
+     "Retries and backfills become boring: re-run the date, get the same slice.",
+     "Counts at each stage (your DAG Factory gates) prove the re-run landed the same numbers."
+    ]
+   },
+   "explain": [
+    "Pipelines fail mid-run and get retried; files get delivered twice; someone re-runs yesterday's load. If each run appends blindly, every retry duplicates data. Idempotency means the write is keyed: merge/upsert by primary key, overwrite the target partition for that date, or dedupe on an idempotency key — so run N+1 lands exactly where run N did. It's the property that makes Airflow retries, backfills, and at-least-once delivery safe.",
+    "Design for it at the sink, not by hoping the source delivers once. Deterministic output paths (partition by logical date, overwrite), MERGE by key, and 'delete the slice, then insert the slice' transactions are the standard shapes. The test: run the same load twice in a row and diff the table. If it changed, it's not idempotent, whatever the code comments say."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-idempotency",
+   "inYourWork": true,
+   "mentalModel": "Pressing the elevator button five times: the elevator still comes once. A non-idempotent pipeline sends five elevators — and bills you for each.",
+   "plain": "An idempotent pipeline produces the same result whether it runs once or five times — retries, backfills, and double-deliveries stop being incidents.",
+   "probes": [
     {
-     "id": "resume-dag-factory",
-     "label": "Airflow DAG Factory deliveries"
+     "a": "Running it twice produces the same result as running it once. I achieve it at the sink: overwrite the logical date's partition, or MERGE by primary key, with deterministic paths — never blind appends. That makes Airflow retries, backfills, and duplicate deliveries safe. The test is literal: run the load twice and diff.",
+     "q": "What does idempotent mean for a pipeline, and how do you achieve it?"
     },
     {
-     "id": "resume-ingestion",
-     "label": "End-to-end ingestion → Snowflake"
+     "a": "Append-only sinks, wall-clock timestamps baked into rows, and side effects outside the transaction — an email or file sent before the failure can't be unsent. For deliveries, deterministic file naming per logical date plus overwrite semantics keeps re-sends safe.",
+     "q": "Where does idempotency break down?"
     }
    ],
    "related": [
     "concept-cdc-merge",
     "concept-exactly-once",
     "concept-backfills"
+   ],
+   "sayIt": "Idempotent means re-running produces the same result: overwrite the date's slice or merge by key, keyed on logical date. It's what makes retries and backfills boring instead of dangerous, and I test it by running the load twice.",
+   "title": "Idempotency (safe to re-run)",
+   "useWhen": [
+    "Every pipeline sink, by default: retries and backfills are certainties, not edge cases.",
+    "At-least-once sources (queues, file drops, API polls) where duplicates are expected.",
+    "Client deliveries: re-sending a corrected file for a date must replace, not duplicate."
    ]
   },
   {
-   "id": "concept-watermarks-late-data",
-   "title": "Watermarks and late-arriving data",
-   "group": "Pipelines & reliability",
-   "plain": "A watermark is the line that says 'data up to here is complete'; late data is whatever shows up after you've already processed past that line — every pipeline needs a policy for both.",
-   "explain": [
-    "In batch incremental loads, the watermark (high-water mark) is the max timestamp/ID processed so far; the next run takes everything after it. In streaming, a watermark is a bound on lateness: 'events older than T minus 10 minutes are too late; windows before that can close.' Either way it's a completeness claim, and reality violates it: a vendor file lands two days late, an event arrives with yesterday's timestamp, a source backfills corrections.",
-    "The policy choices: lookback windows (reprocess the last N days each run and merge — your dbt incremental pattern), allowed lateness with window updates, a late-data side output for manual handling, or restatement of affected partitions. What matters in an interview is naming the trade: tighter watermark = fresher but more late-data loss; wider lookback = more correct but more compute and later finality. And event time versus processing time: watermarks are about event time; confusing the two is how 'today's' report quietly contains last week's corrections."
-   ],
-   "mentalModel": "Closing the books for January: the watermark is the close date, late invoices are late data, and the lookback is how long you keep January open for corrections before you truly finalize.",
-   "example": {
-    "lang": "SQL / streaming pseudocode · lookback + watermark",
-    "code": "-- Batch: watermark + lookback. Reprocess 3 days behind\n-- the high-water mark so late corrections merge in.\nSELECT * FROM stg_claims\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM mart_claims);\n\n-- Streaming: watermark bounds lateness; windows close\n-- when the watermark passes their end.\nevents\n  .withWatermark(\"event_time\", \"10 minutes\")\n  .groupBy(window(\"event_time\", \"1 hour\"), \"carrier_id\")\n  .count()\n-- Events arriving >10 min behind the max event_time seen\n-- are dropped (or side-output) instead of reopening windows.",
-    "walkthrough": [
-     "Batch lookback: cheap insurance — re-merge recent days, sized to observed lateness.",
-     "Streaming watermark: trades completeness for finality; windows can't stay open forever.",
-     "Event time is when it happened; processing time is when you saw it. Watermarks track event time.",
-     "Measure actual lateness distribution before picking numbers — don't guess 10 minutes vs 3 days."
-    ]
-   },
-   "useWhen": [
-    "Any incremental load: define the watermark and the late-data policy explicitly.",
-    "Streaming aggregations that must eventually emit final window results.",
-    "Vendor/client data with known delivery delays: lookback sized to their real behavior."
-   ],
    "breaksWhen": [
     "Watermark advances on processing time while data is event-timed: late corrections fall behind the line and vanish.",
     "Lookback shorter than real lateness: silent data loss that reconciliation eventually finds.",
     "No finality policy: numbers for 'yesterday' keep changing forever and consumers stop trusting them."
    ],
-   "probes": [
+   "bullets": [
     {
-     "q": "How do you handle late-arriving data?",
-     "a": "Explicitly, with a watermark and a lookback. Incremental loads reprocess a window behind the high-water mark — sized from how late data actually arrives — and merge by key so corrections overwrite. In streaming, the watermark bounds allowed lateness so windows can close. The trade is freshness versus completeness, and I'd rather state the policy than discover it during an incident."
+     "id": "resume-dbt-dynamic-dq",
+     "label": "dbt models, dynamic tables, validation"
     },
     {
-     "q": "Event time vs processing time — why does it matter?",
-     "a": "Event time is when it happened; processing time is when the pipeline saw it. Aggregating by processing time puts late events in the wrong bucket and makes backfills change history differently than live runs. Watermarks and windows should be defined on event time, with lateness policy on top."
+     "id": "resume-ingestion",
+     "label": "End-to-end ingestion → Snowflake"
     }
    ],
-   "sayIt": "A watermark declares data complete up to a point; late data violates it, so every incremental pipeline needs a stated policy — lookback windows in batch, allowed lateness in streaming. Freshness versus completeness is the trade, sized from measured lateness.",
-   "inYourWork": true,
    "drills": [
     {
      "id": "pipe-late-data",
@@ -1058,22 +1025,52 @@
     {
      "id": "spark-structured-streaming",
      "label": "Structured Streaming"
-    }
-   ],
-   "bullets": [
-    {
-     "id": "resume-dbt-dynamic-dq",
-     "label": "dbt models, dynamic tables, validation"
     },
     {
-     "id": "resume-ingestion",
-     "label": "End-to-end ingestion → Snowflake"
+     "id": "design-netflix-ad-tier",
+     "label": "Netflix ad-tier design drill (Kappa)"
+    }
+   ],
+   "example": {
+    "code": "-- Batch: watermark + lookback. Reprocess 3 days behind\n-- the high-water mark so late corrections merge in.\nSELECT * FROM stg_claims\nWHERE encounter_date >= (\n  SELECT dateadd(day, -3, max(encounter_date)) FROM mart_claims);\n\n-- Streaming: watermark bounds lateness; windows close\n-- when the watermark passes their end.\nevents\n  .withWatermark(\"event_time\", \"10 minutes\")\n  .groupBy(window(\"event_time\", \"1 hour\"), \"carrier_id\")\n  .count()\n-- Events arriving >10 min behind the max event_time seen\n-- are dropped (or side-output) instead of reopening windows.",
+    "lang": "SQL / streaming pseudocode · lookback + watermark",
+    "walkthrough": [
+     "Batch lookback: cheap insurance — re-merge recent days, sized to observed lateness.",
+     "Streaming watermark: trades completeness for finality; windows can't stay open forever.",
+     "Event time is when it happened; processing time is when you saw it. Watermarks track event time.",
+     "Measure actual lateness distribution before picking numbers — don't guess 10 minutes vs 3 days."
+    ]
+   },
+   "explain": [
+    "In batch incremental loads, the watermark (high-water mark) is the max timestamp/ID processed so far; the next run takes everything after it. In streaming, a watermark is a bound on lateness: 'events older than T minus 10 minutes are too late; windows before that can close.' Either way it's a completeness claim, and reality violates it: a vendor file lands two days late, an event arrives with yesterday's timestamp, a source backfills corrections.",
+    "The policy choices: lookback windows (reprocess the last N days each run and merge — your dbt incremental pattern), allowed lateness with window updates, a late-data side output for manual handling, or restatement of affected partitions. What matters in an interview is naming the trade: tighter watermark = fresher but more late-data loss; wider lookback = more correct but more compute and later finality. And event time versus processing time: watermarks are about event time; confusing the two is how 'today's' report quietly contains last week's corrections."
+   ],
+   "group": "Pipelines & reliability",
+   "id": "concept-watermarks-late-data",
+   "inYourWork": true,
+   "mentalModel": "Closing the books for January: the watermark is the close date, late invoices are late data, and the lookback is how long you keep January open for corrections before you truly finalize.",
+   "plain": "A watermark is the line that says 'data up to here is complete'; late data is whatever shows up after you've already processed past that line — every pipeline needs a policy for both.",
+   "probes": [
+    {
+     "a": "Explicitly, with a watermark and a lookback. Incremental loads reprocess a window behind the high-water mark — sized from how late data actually arrives — and merge by key so corrections overwrite. In streaming, the watermark bounds allowed lateness so windows can close. The trade is freshness versus completeness, and I'd rather state the policy than discover it during an incident.",
+     "q": "How do you handle late-arriving data?"
+    },
+    {
+     "a": "Event time is when it happened; processing time is when the pipeline saw it. Aggregating by processing time puts late events in the wrong bucket and makes backfills change history differently than live runs. Watermarks and windows should be defined on event time, with lateness policy on top.",
+     "q": "Event time vs processing time — why does it matter?"
     }
    ],
    "related": [
     "concept-dynamic-tables-incremental",
     "concept-backfills",
     "concept-kafka-partitions"
+   ],
+   "sayIt": "A watermark declares data complete up to a point; late data violates it, so every incremental pipeline needs a stated policy — lookback windows in batch, allowed lateness in streaming. Freshness versus completeness is the trade, sized from measured lateness.",
+   "title": "Watermarks and late-arriving data",
+   "useWhen": [
+    "Any incremental load: define the watermark and the late-data policy explicitly.",
+    "Streaming aggregations that must eventually emit final window results.",
+    "Vendor/client data with known delivery delays: lookback sized to their real behavior."
    ]
   },
   {
@@ -1100,6 +1097,10 @@
     {
      "id": "pipe-airflow-scheduling",
      "label": "Airflow scheduling semantics"
+    },
+    {
+     "id": "design-netflix-ad-tier",
+     "label": "Netflix ad-tier design drill (Kappa)"
     }
    ],
    "example": {
@@ -1170,6 +1171,10 @@
     {
      "id": "pipe-backpressure-dlq",
      "label": "Backpressure and DLQs"
+    },
+    {
+     "id": "design-netflix-ad-tier",
+     "label": "Netflix ad-tier design drill (Kappa)"
     }
    ],
    "example": {
@@ -1791,8 +1796,11 @@
   {
    "breaksWhen": [
     "Streaming chosen for fashion: state, lateness, and exactly-once complexity bought for a daily report.",
-    "Kappa without retention: can't replay what you didn't keep.",
-    "Lambda logic drift: batch and speed layers disagree and nobody knows which is truth."
+    "Kappa without raw retention: can't replay what you didn't keep — backfill impossible in any architecture.",
+    "Lambda logic drift: batch and speed layers disagree and nobody knows which is truth; privacy rules implemented twice.",
+    "Unbounded allowed lateness: holding 24h+ of window state for every key to catch rare late events — state-cost trap; side-output the tail instead.",
+    "Approximate dedup (Bloom) feeding strict partner aggregates: false positives drop real events. Exact dedup at the export gate.",
+    "Replay through the live job for backfills: contention + consumer lag. Shadow job, versioned output, parity checks, atomic swap."
    ],
    "bullets": [
     {
@@ -1801,6 +1809,14 @@
     }
    ],
    "drills": [
+    {
+     "id": "story-liveramp-lambda-kappa",
+     "label": "LiveRamp story: considered Lambda/Kappa, chose batch"
+    },
+    {
+     "id": "design-netflix-ad-tier",
+     "label": "Netflix ad-tier design drill (Kappa)"
+    },
     {
      "id": "design-lambda-kappa",
      "label": "Lambda vs Kappa drill"
@@ -1815,32 +1831,72 @@
     }
    ],
    "example": {
-    "code": "# LAMBDA: two paths, merged serving\n#   events -> batch layer (full history, correct, slow) --+\n#   events -> speed layer (recent, approximate, fast) ----+-> serving\n#   Cost: two implementations of the same logic.\n\n# KAPPA: one path, replay for reprocessing\n#   events -> Kafka log (retained) -> stream processor -> output\n#   Fix logic -> replay log through new code -> new output.\n#   Cost: retention + streaming state/lateness discipline.\n\n# BATCH ONLY: one path, scheduled\n#   sources -> Airflow/dbt (hourly/daily) -> warehouse marts\n#   Cost: freshness floor. Benefit: simplest correctness story.",
-    "lang": "Architecture sketch · three shapes",
+    "code": "# DECIDING QUESTION (write this first):\n#   What decision changes if data is seconds old\n#   vs a day old?  No decision -> no streaming.\n#\n# LAMBDA: two paths, merged serving\n#   events -> batch layer (full history, correct, slow) --+\n#   events -> speed layer (recent, approximate, fast) ----+-> serving\n#   Cost: two implementations; drift; merge disagreements.\n#\n# KAPPA (+ lakehouse): one path, replay to reprocess\n#   clients -> Kafka (by user, schema reg, DLQ)\n#     -> Flink (privacy, dedup state TTL, enrich)\n#        |-- KV store: capping counts, <5s, approximate OK\n#        |-- Iceberg: exact tables, transactional commits\n#     -> daily partner export = batch READ + WAP + manifest\n#   Cost: state, watermarks, always-on ops. Needs raw kept.\n#\n# BATCH ONLY (LiveRamp choice): one path, scheduled\n#   sources -> Airflow DAG Factory (land->transform->\n#     validate->deliver) -> Snowflake/BigQuery\n#     -> SFTP/S3/GCS partner files, gates stop delivery\n#   Wins when: daily SLA + strict dedup/privacy + cost.",
+    "lang": "Whiteboard sketch · three shapes, reproducible from memory",
     "walkthrough": [
-     "Lambda's merge layer is where inconsistencies surface to users.",
-     "Kappa's replay is a backfill — same idempotency discipline as batch backfills.",
-     "Batch vs streaming is a latency-requirement question first, technology second.",
-     "Spark Structured Streaming / Flink blur the line: streaming as incremental micro-batch over a log."
+     "Draw the deciding question first, then the three shapes left to right: Lambda (two arrows merging), Kappa (one arrow, two sinks), batch (one scheduled arrow, gate before delivery).",
+     "Lambda's merge layer is where inconsistencies surface; label it 'drift lives here'.",
+     "Kappa's two sinks carry two contracts: KV approximate-and-fast, Iceberg exact-and-auditable. Label both contracts on the board.",
+     "Batch's gate is its superpower for partner data: dedup/counts/grain/amounts/privacy proven before shipping. Draw the gate as a diamond that can stop the arrow.",
+     "Numbers to reason with: capping <5s vs partner daily; 1–2M events/sec peak; dedup state ~86B ids/day at 1M/sec before TTL; watermark ~15m; late tail hours → side output; volume audit ±5% of trailing 7-day average."
     ]
    },
    "explain": [
-    "Lambda architecture (2010s): a batch layer recomputes correct results over all history, a speed layer streams recent data approximately, and a serving layer merges them. You get low latency plus eventual correctness — at the cost of maintaining two codebases that must agree, which they reliably don't. Every bug exists twice; every logic change ships twice.",
-    "Kappa: one streaming path; history lives in a retained log (Kafka), and reprocessing means replaying the log through the (fixed) stream processor into a new output. One codebase, replay as backfill. It demands a log with enough retention and stream processors that handle late data/state well. And the honest third option: batch only. If freshness needs are hourly/daily, a well-built batch pipeline (your Airflow/dbt world) is simpler, cheaper, and easier to make correct than either. Streaming earns its complexity when latency requirements are real — minutes, not 'would be nice.' Concept knowledge: discuss it, don't claim a Lambda build."
+    "Lambda architecture (2010s): a batch layer recomputes correct results over all history, a speed layer streams recent data approximately, and a serving layer merges them. You get low latency plus eventual correctness — at the cost of maintaining two codebases that must agree, which they reliably don't. Every bug exists twice; every logic change ships twice; the merge layer is where disagreements surface to consumers. For privacy/attribution logic, two implementations is a compliance liability, not just maintenance.",
+    "Kappa: one streaming path; history lives in a retained log (Kafka) and/or raw lakehouse tables, and reprocessing means replaying history through the (fixed) stream processor into a new output — shadow reprocessing, parity checks, atomic swap, never replaying through the live job. One codebase, replay as backfill. Its real costs: keyed state (dedup), watermarks and lateness policy, exactly-once effect engineered at the sink, always-on operations. Modern refinement: batch as a consumer — daily exports are batch reads over the same lakehouse tables the stream wrote, not a second implementation.",
+    "Batch-only is the honest third option and often the correct one: if freshness needs are hourly/daily, a well-built batch pipeline (your Airflow/dbt world) is simpler, cheaper, and easier to prove correct — there is a validation-gate moment where counts, grain, dedup, and amounts must reconcile before anything ships. Your real case: Lambda/Kappa considered for the LiveRamp client pipeline, batch chosen eventually because the partner SLA was daily (no real-time requirement), strict deduplication and privacy compliance favored batch validation gates, and batch was cheaper/simpler than streaming infrastructure. What flips it: a decision depending on seconds-old data — ad frequency capping/suppression — which is the Netflix ad-tier design drill. Learn that design to probe depth; don't claim you operated it."
    ],
    "group": "Streaming & system design",
    "id": "concept-lambda-kappa",
    "inYourWork": false,
    "mentalModel": "Lambda: two kitchens cooking the same menu, one slow-and-perfect, one fast-and-approximate, waiters merging plates. Kappa: one kitchen, and the recipe book plus ingredient log let you recook history. Batch: one kitchen, dinner at seven, no pretense otherwise.",
-   "plain": "Lambda runs batch and streaming paths in parallel and merges their outputs; Kappa runs only streaming and reprocesses history by replaying the log. Modern tooling mostly makes Kappa — or just batch — the sane default.",
+   "plain": "Lambda runs batch and streaming paths in parallel and merges their outputs; Kappa runs only streaming and reprocesses history by replaying the log; batch-only runs one scheduled path. The latency SLA picks: seconds → Kappa, daily → batch, Lambda rarely. You considered this at LiveRamp and chose batch — Netflix-scale Kappa is the drilled flip side, not claimed experience.",
    "probes": [
     {
-     "a": "Kappa if streaming is justified at all: one code path, history in a retained log, reprocessing by replay. Lambda's two implementations of the same logic drift apart — that maintenance cost is why the industry moved on. But my first question is whether streaming is justified: if freshness needs are hourly, batch with good idempotency and gates is simpler and more correct. My production work is batch plus event-driven ingestion; I'd present Lambda/Kappa as design knowledge, not claimed experience.",
+     "a": "First question: is streaming justified — what decision changes if data is seconds old versus a day old? If yes, Kappa: one code path, history in a retained log/lakehouse, reprocessing by replay, batch as a read pattern for daily exports. Lambda's two implementations of the same logic drift apart; that maintenance and compliance cost is why the industry moved on. If freshness is hourly/daily, batch with idempotency and validation gates is simpler, cheaper, and easier to prove correct. I've made this call in production in the batch direction — LiveRamp, daily partner SLA — and I can design the Kappa direction in depth as reasoning.",
      "q": "Lambda or Kappa?"
     },
     {
-     "a": "When a decision depends on minutes-old data — fraud, live operations, user-facing freshness. Otherwise batch wins on simplicity, cost, and correctness. The latency requirement should be a number from the business, not a preference.",
-     "q": "When does streaming beat batch?"
+     "a": "When a decision depends on seconds-old data — ad frequency capping/suppression, fraud, live operations. The latency requirement must be a number from the business, not a preference. Flip conditions: SLA moves daily → hourly (shorten batch first) → minutes (batch strains) → seconds (streaming). Also flips: correctness contract loosens to approximate-tolerant, or volume makes batch windows miss the SLA. At LiveRamp none held: daily SLA, strict dedup/privacy, cost — batch won.",
+     "q": "When does streaming beat batch? What flips the decision?"
+    },
+    {
+     "a": "Batch: dedup and privacy are gate stages — dedup accounted in stage counts, grain asserted, PII/consent checked before the file exists; failure stops delivery. Kappa: dedup is keyed state with TTL in the stream (RocksDB), privacy enforced in flight before landing; exact dedup still proven at export with MERGE/ROW_NUMBER and a distinct-count gate. Lambda: dedup/privacy logic exists twice and can drift — the worst place for compliance rules. Approximate dedup like Bloom filters only where false positives are acceptable, never for strict partner aggregates.",
+     "q": "How do dedup and privacy differ across the three?"
+    },
+    {
+     "a": "Batch: lookback windows and idempotent date-slice reruns; late rows accounted explicitly; backfill is re-running dates with per-slice gates. Kappa: event-time watermarks (~15m for jitter), bounded allowed lateness, very-late tail via side output to the lakehouse for daily reconciliation, finality policy by contract; backfill is shadow reprocessing from raw history into a versioned table, parity checks, atomic swap — never replay through the live job. Lambda: batch layer eventually corrects the speed layer, but consumers see merged inconsistency until it does. All three need raw retention; without it, no repair is possible.",
+     "q": "Late data and backfills in each?"
+    },
+    {
+     "a": "Batch: scheduled compute, rerunnable, cheapest to operate; cost scales with volume and cadence. Kappa: always-on streaming cluster, state storage/checkpointing, watermark/dedup engineering, 24/7 health — justified only by a seconds-level decision. Lambda: both bills plus merge-layer complexity. At LiveRamp cost was an explicit reason batch won for a daily deliverable; at Netflix scale the capping SLA pays the streaming bill because stale counts are a product failure.",
+     "q": "Cost and complexity — honestly?"
+    },
+    {
+     "a": "Precise boundary: we considered Lambda versus Kappa for the LiveRamp client pipeline and chose batch — daily partner SLA, strict dedup/privacy, cost — and I operated that batch delivery system with validation gates and reconciliation. I have not operated a Flink/Kappa streaming system at scale; the Netflix ad-tier Kappa design is drilled reasoning — dedup state, watermarks, shadow backfills, async lookup joins, Write-Audit-Publish — connected to production experience at the partner-delivery layer.",
+     "q": "Have you built Lambda or Kappa in production?"
+    }
+   ],
+   "rehearsal": [
+    {
+     "label": "Spine line 1 — deciding question (always first)",
+     "script": "“What decision changes if the data is seconds old instead of a day old? No decision, no streaming.”"
+    },
+    {
+     "label": "Spine line 2 — Lambda in one breath",
+     "script": "“Lambda: batch layer correct-and-slow plus speed layer fast-and-approximate, merged in serving. Cost: same logic twice, drift, merge-layer disagreements.”"
+    },
+    {
+     "label": "Spine line 3 — Kappa in one breath",
+     "script": "“Kappa: one streaming path, history in a retained log/lakehouse, reprocessing by replay. Batch becomes a read pattern for daily exports, not a second codebase.”"
+    },
+    {
+     "label": "Spine line 4 — batch in one breath (your real case)",
+     "script": "“Batch-only: one scheduled path with a validation-gate moment — dedup, counts, grain, amounts, privacy proven before shipping. Daily SLA plus strict dedup/privacy plus cost made it the right call at LiveRamp.”"
+    },
+    {
+     "label": "Spine line 5 — flip condition + honesty close",
+     "script": "“Seconds-level decision — frequency capping — flips me to Kappa. I've operated the batch/delivery side; Netflix-scale streaming is design reasoning I'll defend to probe depth, not claimed experience.”"
     }
    ],
    "related": [
@@ -1848,13 +1904,146 @@
     "concept-queue-vs-log",
     "concept-watermarks-late-data"
    ],
-   "sayIt": "Lambda duplicates logic across batch and streaming paths; Kappa keeps one streaming path and replays a retained log to reprocess. Both are answers to a real latency requirement — without one, well-built batch is the right architecture, and that's most analytics.",
+   "sayIt": "Lambda duplicates logic across batch and streaming paths and merges them — drift is the cost. Kappa keeps one streaming path, replays retained history to reprocess, and treats batch as a read pattern for daily exports. Batch-only wins when the SLA is daily and dedup/privacy must be proven at a gate — that's the call I made at LiveRamp. A seconds-level decision like ad frequency capping is what flips it to Kappa.",
    "title": "Lambda vs Kappa architecture (and batch vs streaming)",
+   "tradeoffs": [
+    {
+     "dimension": "Latency / freshness",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Seconds (speed layer, approximate) + eventual batch correctness."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "Seconds, one path; KV sink <5s for capping."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Cadence floor: daily at LiveRamp; hourly possible, seconds no."
+      }
+     ]
+    },
+    {
+     "dimension": "Logic drift / complexity",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Worst: same logic twice + merge layer; bugs and privacy rules duplicated."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "One codebase; complexity moves to state, watermarks, exactly-once sink."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Simplest: one scheduled path, gates, idempotent reruns."
+      }
+     ]
+    },
+    {
+     "dimension": "Dedup & privacy proof",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Dedup/privacy in both layers; drift = compliance risk."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "In-flight tokenize/consent; keyed-state dedup + TTL; exact dedup proven at export gate."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Strongest proof moment: gate before delivery, stop-on-failure. Why LiveRamp chose it."
+      }
+     ]
+    },
+    {
+     "dimension": "Late data",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Speed layer wrong until batch layer corrects; merged inconsistency visible."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "Watermarks ~15m, bounded lateness, side-output tail to lakehouse, finality by contract."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Lookback windows; late rows named and accounted in stage counts."
+      }
+     ]
+    },
+    {
+     "dimension": "Backfill / repair",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Recompute batch layer; speed layer history still approximate."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "Shadow replay from raw history → versioned table → parity checks → atomic swap."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Re-run date slices idempotently with per-slice gates. Easiest repair story."
+      }
+     ]
+    },
+    {
+     "dimension": "Cost / operability",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Both systems' bills + merge complexity."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "Always-on cluster, state/checkpoints, 24/7 health. Paid only by seconds SLA."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Cheapest, scheduled, rerunnable. Explicit reason batch won at LiveRamp."
+      }
+     ]
+    },
+    {
+     "dimension": "When it wins / flip condition",
+     "options": [
+      {
+       "name": "Lambda",
+       "verdict": "Rarely today; legacy, or genuinely different batch vs speed logic."
+      },
+      {
+       "name": "Kappa",
+       "verdict": "Seconds-level decision exists (capping/suppression/fraud) + raw retained."
+      },
+      {
+       "name": "Batch-only",
+       "verdict": "Daily/hourly SLA + strict correctness. Flips when SLA → seconds."
+      }
+     ]
+    }
+   ],
    "useWhen": [
-    "Kappa: real low-latency needs plus retained log plus replay discipline.",
-    "Batch: freshness in hours/days — most analytics, most of your work, honestly.",
-    "Lambda: rarely today; mostly of historical/interview interest."
-   ]
+    "Kappa: a decision depends on seconds-old data (frequency capping, suppression, fraud) plus retained raw history plus replay discipline.",
+    "Batch: freshness in hours/days with strict dedup/privacy/correctness — LiveRamp exactly: daily partner SLA, strict dedup/privacy gates, cost.",
+    "Lambda: rarely today; legacy systems, or when batch and speed logic genuinely differ (not the same logic twice). Mostly interview/history interest.",
+    "Hourly freshness: shorten batch cadence first; minutes strains batch; seconds is where streaming enters."
+   ],
+   "whiteboard": [
+    "1. Write the deciding question top-left: 'What decision changes if data is seconds old vs a day old?' Under it, the SLAs: capping <5s / partner daily (Netflix) or partner daily only (LiveRamp). Architecture follows from this corner of the board.",
+    "2. Clarifying questions along the top: volume (1–2M/sec?), retention, late cutoff/finality, PII/consent layer. State assumptions; invite correction.",
+    "3. Ingestion left side: clients → edge gateway → Kafka (partition by user_id, Schema Registry, DLQ box below with 'payload preserved, counted').",
+    "4. Center: Flink box labeled 'tokenize/consent → dedup event_id (RocksDB state, TTL) → enrich'. For LiveRamp, draw Airflow DAG Factory instead: land → transform → validate (gate diamond) → deliver.",
+    "5. Storage/serving right side, two sinks with contracts labeled: KV store 'capping <5s, approximate OK' and Iceberg 'exact, auditable, transactional'. Batch-only board: Snowflake/BigQuery → gate diamond → SFTP/S3/GCS files.",
+    "6. Delivery bottom-right: daily partner export = batch READ over Iceberg → WAP audit (PII scan, dedup proof, ±5% volume) → manifest + SHA-256 → encrypted push. Draw the stop-on-failure arrow back from the gate.",
+    "7. Deep-dive callouts around the edges, only when probed: dedup math (86B ids/day at 1M/sec, TTL, Bloom only approximate), watermark 15m + side output for 12h-late, shadow backfill v2 + parity + swap, async lookup join for 500GB profiles (never stream state).",
+    "8. Close bottom-left: alternatives rejected + why, flip condition, honesty boundary."
+   ],
+   "workNote": "CONSIDERED IN YOUR WORK — BATCH CHOSEN AT LIVERAMP · NETFLIX-SCALE KAPPA IS PRACTICE, NOT CLAIMED EXPERIENCE"
   },
   {
    "breaksWhen": [
@@ -1919,5 +2108,12 @@
     "System-design interviews: state CP or AP per component, with consequences."
    ]
   }
+ ],
+ "groups": [
+  "Spark & distributed compute",
+  "Snowflake & SQL",
+  "Pipelines & reliability",
+  "Modeling",
+  "Streaming & system design"
  ]
 }
