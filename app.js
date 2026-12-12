@@ -10,7 +10,7 @@ var RATING_LABEL = { rough: "Rough", getting: "Getting there", solid: "Solid" };
 
 var LIBRARY = [];          // all exercises
 var BY_ID = {};
-var GEN = {};              // track -> { trackOpen, topicTalk, followUps, scaffoldMaterial? }
+var GEN = {};              // track -> { trackOpen, topicTalk, followUps }
 var COMMON = null;         // generator.json: anchorClose, conceptBoundary, framingTemplate, hintParagraphTemplate
 
 /* ---------- state (localStorage) ---------- */
@@ -87,7 +87,6 @@ function composeScript(ex) {
   var hintPara = (COMMON.hintParagraphTemplate || "")
     .replace("{hint, first letter lowercased}", lowerFirst(ex.hint));
   talk.push(hintPara);
-  if (g.scaffoldMaterial && g.scaffoldMaterial[ex.id]) talk.push(g.scaffoldMaterial[ex.id]);
   if (ex.anchor === "Concept") talk.push(COMMON.conceptBoundary || "");
   return {
     open: (open + " " + framing).trim(),
@@ -157,17 +156,19 @@ function detailHTML(ex, mode) {
   if (ex.anchor === "Concept") badges += '<span class="badge concept">Concept — learn, don\'t claim</span>';
   if (ex.anchor === "Your work") badges += '<span class="badge work">Your work</span>';
   if (ex.anchor === "Module 1") badges += '<span class="badge">Module 1</span>';
-  if (ex.anchor === "Story scaffold") badges += '<span class="badge">Story scaffold</span>';
+  if ((ex.tags || []).indexOf("top-tier-set") !== -1) badges += '<span class="badge top">★ top-tier set (Netflix/Airbnb bar)</span>';
   if (rating) badges += '<span class="badge ' + rating + '">' + esc(RATING_LABEL[rating]) + '</span>';
 
   var h = '<h3>' + esc(ex.title) + '</h3>'
     + '<p>' + badges + '</p>'
-    + '<p>' + esc(ex.prompt) + '</p>';
+    + (ex.track === "Stories" && ex.story ? '<p class="muted">' + esc(ex.track.toUpperCase()) + ' · ' + esc(ex.topic) + ' · ' + esc(LEVEL_LABEL[ex.level] || "") + ' · ~' + esc(ex.minutes) + ' min · tell this story: ' + esc(ex.story) + '</p>' : '')
+    + '<p>' + esc(ex.prompt) + '</p>'
+    + (ex.track === "Stories" ? '<p>Tell it out loud first — about two minutes, Situation → Task → Action → Result. Then reveal the sample STAR answer and compare: same story, check your numbers and your ending.</p>' : '');
   if (ex.context) {
     h += '<h4>Schema / context</h4><pre class="context">' + esc(ex.context) + '</pre>';
   }
   if (ex.track === "Stories") {
-    h += '<div class="callout">Story scaffold — fill this from real work. Don\'t invent numbers, roles, or outcomes; if a detail is gone from memory, say so plainly.</div>';
+    h += '<p class="muted">No auto-run for stories — self-grade against the sample STAR answer, or tell it in chat / by voice for a real grade.</p>';
   }
   if (ex.anchor === "Concept") {
     h += '<div class="callout blue">Concept — learn, don\'t claim. Study the reasoning here; don\'t present this as a system you\'ve operated in production. The script marks that boundary for you.</div>';
@@ -175,15 +176,16 @@ function detailHTML(ex, mode) {
   if (a.note) {
     h += '<p class="note-line">Your last note: ' + esc(a.note) + '</p>';
   }
-  h += '<h4>Your answer</h4>'
-    + '<textarea class="answer" data-answer="' + esc(ex.id) + '" placeholder="Work it here first — SQL, Python, or the reasoning in words. Saved in this browser as you type.">' + esc(a.answer || "") + '</textarea>'
+  var isStory = ex.track === "Stories";
+  h += '<h4>' + (isStory ? 'Your telling — say it out loud, then jot what you actually said' : 'Your answer') + '</h4>'
+    + '<textarea class="answer" data-answer="' + esc(ex.id) + '" placeholder="' + (isStory ? 'Say it out loud first, then jot what you actually said. Saved in this browser as you type.' : 'Work it here first — SQL, Python, or the reasoning in words. Saved in this browser as you type.') + '">' + esc(a.answer || "") + '</textarea>'
     + '<div class="detail-actions">'
-    + '<button type="button" data-hint-btn="' + esc(ex.id) + '">Show hint</button>'
-    + '<button type="button" class="primary" data-script-btn="' + esc(ex.id) + '">Reveal interview script</button>'
+    + '<button type="button" data-hint-btn="' + esc(ex.id) + '">' + (isStory ? 'Hint' : 'Show hint') + '</button>'
+    + '<button type="button" class="primary" data-script-btn="' + esc(ex.id) + '">' + (isStory ? 'Reveal sample STAR answer' : 'Reveal interview script') + '</button>'
     + '</div>'
     + '<div data-hint-box="' + esc(ex.id) + '" style="display:none"><div class="callout">' + esc(ex.hint) + '</div></div>'
     + '<div data-script-box="' + esc(ex.id) + '" style="display:none"></div>'
-    + '<h4>Self-grading checklist</h4>'
+    + '<h4>' + (isStory ? 'Grade yourself on' : 'Self-grading checklist') + '</h4>'
     + '<ul class="checklist">' + ex.checks.map(function (c, i) {
         var checked = a.checks && a.checks[i] ? " checked" : "";
         return '<li><label><input type="checkbox" data-check="' + esc(ex.id) + ':' + i + '"' + checked + '> ' + esc(c) + '</label></li>';
@@ -200,6 +202,21 @@ function detailHTML(ex, mode) {
 }
 
 function scriptHTML(ex) {
+  if (ex.track === "Stories" && ex.storySections) {
+    var sh = '<div class="script star"><h4>' + esc(("Sample answer — the full STAR story · " + (ex.story || "")).toUpperCase()) + '</h4>';
+    ex.storySections.forEach(function (sec) {
+      sh += '<h4>' + esc(sec.heading.toUpperCase()) + '</h4>'
+        + sec.paragraphs.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join("");
+    });
+    if (ex.verify) sh += '<div class="callout"><b>Make it yours before you tell it</b> ' + esc(ex.verify) + '</div>';
+    if (ex.alsoFits && ex.alsoFits.length) {
+      sh += '<h4>Same story also answers</h4><div class="detail-actions">'
+        + ex.alsoFits.map(function (a) {
+            return '<button type="button" data-same-story="' + esc(a.id) + '">' + esc(a.label) + ' →</button>';
+          }).join("") + '</div>';
+    }
+    return sh + '</div>';
+  }
   var s = composeScript(ex);
   var fu = followUpsFor(ex);
   var h = '<div class="script"><h4>Interview script — say it like this' + (s.bespoke ? ' <span class="muted">(from your real work)</span>' : '') + '</h4>'
@@ -217,7 +234,7 @@ function scriptHTML(ex) {
   return h + '</div>';
 }
 
-function bindDetail(container, ex, onRated) {
+function bindDetail(container, ex, onRated, onOpen) {
   container.querySelectorAll("[data-answer]").forEach(function (ta) {
     ta.addEventListener("input", function () {
       var att = state.attempts[ex.id] = state.attempts[ex.id] || {};
@@ -237,7 +254,7 @@ function bindDetail(container, ex, onRated) {
       var box = container.querySelector('[data-hint-box="' + ex.id + '"]');
       var show = box.style.display === "none";
       box.style.display = show ? "" : "none";
-      btn.textContent = show ? "Hide hint" : "Show hint";
+      btn.textContent = show ? "Hide hint" : (ex.track === "Stories" ? "Hint" : "Show hint");
     });
   });
   container.querySelectorAll("[data-script-btn]").forEach(function (btn) {
@@ -246,7 +263,9 @@ function bindDetail(container, ex, onRated) {
       var show = box.style.display === "none";
       if (show && !box.innerHTML) box.innerHTML = scriptHTML(ex);
       box.style.display = show ? "" : "none";
-      btn.textContent = show ? "Hide interview script" : "Reveal interview script";
+      btn.textContent = ex.track === "Stories"
+        ? (show ? "Hide sample STAR answer" : "Reveal sample STAR answer")
+        : (show ? "Hide interview script" : "Reveal interview script");
     });
   });
   container.querySelectorAll("[data-check]").forEach(function (cb) {
@@ -259,6 +278,18 @@ function bindDetail(container, ex, onRated) {
       saveState();
     });
   });
+  if (!container.dataset.sameStoryBound) {
+    container.dataset.sameStoryBound = "1";
+    container.addEventListener("click", function (ev) {
+      var btn = ev.target.closest ? ev.target.closest("[data-same-story]") : null;
+      if (!btn) return;
+      var targetId = btn.dataset.sameStory;
+      if (!BY_ID[targetId]) return;
+      if (container._onOpenExercise) container._onOpenExercise(targetId);
+      else { showView("library"); openLibDetail(targetId); }
+    });
+  }
+  container._onOpenExercise = onOpen || null;
   container.querySelectorAll("[data-rate]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var parts = btn.dataset.rate.split(":");
@@ -359,7 +390,7 @@ function openTodayDetail(id) {
   var box = document.getElementById("today-detail");
   box.innerHTML = '<div class="focus">' + detailHTML(ex, "browse") + '</div>';
   box.style.display = "";
-  bindDetail(box, ex);
+  bindDetail(box, ex, null, openTodayDetail);
   box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
@@ -453,7 +484,7 @@ function renderLibrary() {
     if (libState.level && ex.level !== libState.level) return false;
     if (libState.topTier && ex.level !== 3) return false;
     if (q) {
-      var hay = (ex.title + " " + ex.topic + " " + ex.prompt + " " + ex.tags.join(" ")).toLowerCase();
+      var hay = (ex.title + " " + ex.topic + " " + ex.prompt + " " + (ex.story || "") + " " + (ex.solution || "") + " " + ex.tags.join(" ")).toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
@@ -466,7 +497,9 @@ function renderLibrary() {
     return '<button class="card" data-open="' + esc(ex.id) + '"><div class="card-body">'
       + '<h4>' + esc(ex.title) + '</h4>'
       + '<p>' + esc(ex.track) + ' · ' + esc(ex.topic) + ' · ' + esc(LEVEL_LABEL[ex.level]) + ' · ' + esc(ex.minutes) + ' min</p>'
+      + (ex.track === "Stories" && ex.story ? '<p>tell: ' + esc(ex.story) + '</p>' : '')
       + '<p>' + (ex.level === 3 ? '<span class="badge top">★ Top-tier</span>' : '')
+      + ((ex.tags || []).indexOf("top-tier-set") !== -1 ? '<span class="badge top">★ top-tier set</span>' : '')
       + (ex.anchor === "Concept" ? '<span class="badge concept">Concept</span>' : '')
       + (ex.anchor === "Your work" ? '<span class="badge work">Your work</span>' : '')
       + (a && a.rating ? '<span class="badge ' + a.rating + '">' + esc(RATING_LABEL[a.rating]) + '</span>' : '')
@@ -484,7 +517,7 @@ function openLibDetail(id) {
   var box = document.getElementById("lib-detail");
   box.innerHTML = '<div class="focus">' + detailHTML(ex, "browse") + '</div>';
   box.style.display = "";
-  bindDetail(box, ex);
+  bindDetail(box, ex, null, openLibDetail);
   box.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 

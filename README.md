@@ -42,8 +42,12 @@ level 3, so the counts agree.
   extract-once 80→250 GB/day and 60→15 min, Databricks shipment >2h→~40 min,
   DECIMAL(10,2) vs FLOAT, DAG Factory counts at every stage, CDC
   land-dedupe-merge-flag-deletes, Medallion-style layers≠environments).
-  Concept exercises are labeled "learn, don't claim"; story prompts are
-  scaffolds to fill from real work.
+  Concept exercises are labeled "learn, don't claim". Stories are rehearsal,
+  not scaffolds: each of the 19 Stories items is an interviewer question, and
+  Reveal sample STAR answer shows the entire first-person story (Situation,
+  Task, Action, Result) ready to tell verbatim, with "Same story also
+  answers" links reusing the same story across questions. A few STARs contain
+  a bracketed "make it yours" slot only Shawn can fill.
 
 ## No auto-run, by design
 
@@ -76,8 +80,12 @@ Add an exercise to the matching `data/<track>.json` file: `id`, `track`,
 `topic`, `level` (1 Basics / 2 Core / 3 Top-tier), `title`, `prompt`,
 `context` (or `null`), `hint`, `solution`, `checks[]`, `minutes`, `tags[]`,
 `anchor` (`Your work` / `Concept` / `Module 1` / `Story scaffold`),
-`scriptKind` (`bespoke` with a `script: {open, talk[], close}` or `composed`
-with `script: null`), `followUp` (prompt-embedded interviewer follow-up for
-timed top-tier exercises, or `null`). Generator material per track lives in
-the same file under `generator` (`trackOpen`, `topicTalk`, `followUps`, and
-`scaffoldMaterial` for Stories). Shared material lives in `data/generator.json`.
+`scriptKind` (`bespoke` with a `script: {open, talk[], close}`, `composed`
+with `script: null`, or `star` for Stories), `followUp` (prompt-embedded
+interviewer follow-up for timed top-tier exercises, or `null`). Stories
+entries also carry `story` (the tell-this-story label), `storySections[]`
+(`{heading, paragraphs[]}` — the full STAR answer), `verify` ("make it
+yours" text or `null`), and `alsoFits[]` (`{label, id}` same-story links).
+Generator material per track lives in the same file under `generator`
+(`trackOpen`, `topicTalk`, `followUps`). Shared material lives in
+`data/generator.json`.

@@ -1,1 +1,1233 @@
-{"exercises":[{"anchor":"Your work","checks":["2-minute and 5-minute versions both land","Numbers: 80→250 GB/day, 60→15 min, nothing invented","Ends with a next step, not just the win"],"context":null,"followUp":null,"hint":"Numbers exact and only the ones on record. Lead with the measurement that convicted the VARIANT parsing, not with the tool names.","id":"story-snowflake-variant","level":2,"minutes":15,"prompt":"Tell it in 2 minutes, then 5: healthcare claims in Snowflake, VARIANT parsed in every query, volume growing 80 → 250 GB/day, extract-once staging, 60 → 15 minutes. Structure: situation, what you measured, the change, the result, what you would do next.","script":{"close":"The lesson I'd name if asked: VARIANT is a landing format, not a query format. Parse at the boundary, once, and make the tests guard the boundary.","open":"The two-minute version: healthcare claims landed in Snowflake as nested JSON in a VARIANT column, and every query downstream was re-parsing that JSON to reach the same fields. As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes. I moved the parsing to the boundary — extract once in dbt staging into typed columns — and the query came down to about fifteen minutes, at the higher volume, with every consumer getting faster at once.","talk":["The five-minute version adds the diagnosis. The tell was that the cost scaled with how many queries touched the data, not just how much data there was — parse-per-row, per query, with no pruning possible on a path expression inside a blob. That's what convicted the VARIANT parsing rather than warehouse size; throwing a bigger warehouse at it would have rented our way out of an architecture problem.","The change itself was deliberately boring: staging models that navigate the paths — payload:encounter:provider:id::string — cast to real types, name the columns plainly, and put not_null tests on the keys, because a missing JSON field extracts as NULL instead of erroring, and I didn't want a source rename to silently zero out a column. Intermediates stayed ephemeral or views, marts were tables and dynamic tables. Boring is a compliment for infrastructure.","Result: sixty to fifteen minutes while volume tripled, 80 to 250 GB a day. And I'd end with the next step rather than just the win: clustering staging on the real filter columns and incremental merges with a lookback window as volume keeps growing — that part is design reasoning, and I'd label it that way."]},"scriptKind":"bespoke","solution":"S: Claims landed as VARIANT; every query re-parsed JSON.\nVolume 80 -> 250 GB/day; key query ~60 min.\nA: Extract once into typed staging; downstream reads columns.\nR: ~15 min at the higher volume.\nNext: clustering/incremental as volume grows (design reasoning).\nFill in only details you actually remember; mark gaps to verify.","tags":["story","snowflake","your-work"],"title":"Story: 60 → 15 minutes on Snowflake","topic":"Performance","track":"Stories"},{"anchor":"Your work","checks":["Diagnosis before fixes","Grain/columns/broadcast each tied to a symptom","No invented dead ends"],"context":null,"followUp":null,"hint":"Interviewers probe the dead ends — have one ready from real memory, or say plainly you do not remember one rather than inventing it.","id":"story-databricks-shipment","level":2,"minutes":15,"prompt":"Tell the shipment-tracking optimization: nested JSON flattened by grain, uneven tasks, shuffle, huge intermediate. Which fix mattered most, how did you prove it, and what did you try that did not work?","script":{"close":"So: uneven tasks pointed at skew, flattening pointed at grain, shuffle bytes pointed at column pruning — fix the shape, verify with stage timings, and the runtime follows.","open":"The shipment-tracking job on Databricks was running over two hours, processing nested JSON flattened by grain. I got it to about forty minutes. Let me tell it diagnosis-first, because that's how it actually went.","talk":["The Spark UI told the first part of the story: a stage where a few tasks ran far longer than the median — classic skew, uneven partitions, most executors idle waiting on stragglers. The second part was row counts around the flattening: exploding nested arrays multiplies rows, and if the flattened grain is finer than what downstream actually needs, you've built a huge intermediate and every shuffle after it carries that weight. Third, shuffle size: we were hauling columns through shuffles that nothing downstream read.","The fixes in impact order: fix the grain so the intermediate isn't inflated, prune columns early before they hit a shuffle, and broadcast the small side of joins so the big side stays put. Each fix verified against stage timings before moving on — one change at a time, keep what the numbers support. I'd rather say plainly which fixes I remember moving the needle than invent a dead-end story for color; if they probe for what didn't work, honesty about memory beats a fabricated anecdote.","Result: over two hours to roughly forty minutes, same output. The broader point I'd land: Spark performance is usually data shape — grain, skew, column width — before it's configuration. The knobs are the last resort, not the first."]},"scriptKind":"bespoke","solution":"S: Shipment job >2h; nested arrays flattened, grain unclear.\nDiagnosis: Spark UI — uneven tasks, heavy shuffle, intermediate blow-up from flattening.\nA: Fix grain, prune columns early, broadcast small joins.\nR: ~40 min.\nVerify each claim against memory before using it.","tags":["story","spark","your-work"],"title":"Story: Databricks job, >2h → ~40 min","topic":"Performance","track":"Stories"},{"anchor":"Your work","checks":["Investigation order narrated","Root cause exact: precision/scale","Prevention is a mechanism, not 'be careful'"],"context":null,"followUp":null,"hint":"The prevention ending matters: type contract at the boundary, reconciliation test with tolerance policy stated explicitly.","id":"story-amount-mismatch","level":2,"minutes":12,"prompt":"Tell the LiveRamp Airflow delivery debugging story: joined both models on transaction ID, CASE-flagged amount mismatches, investigated source vs transformation, root cause was rounding/precision/scale — DECIMAL(10,2) vs FLOAT. What check now prevents the class of bug?","script":{"close":"If there's a one-line moral: when amounts disagree by a cent, check the types before you check the logic.","open":"This is a debugging story from a client delivery on Airflow. Two models were supposed to agree on amount per transaction, and they didn't. The interesting part is that the business logic was fine — the bug was in the types.","talk":["Investigation order: first, localize. Join both models on transaction_id, CASE-flag match versus mismatch, count the mismatches and sample them. The pattern mattered — differences were tiny, cent-level, which points at rounding rather than logic or missing rows. I also checked counts on both sides, because ids present on only one side would have been a different bug — filter, dedup, or late rows — and an inner join hides those.","Then source versus transformation: the source data checked out, so I compared how each model carried the amount. One side was DECIMAL(10,2); the other was FLOAT. Float cannot represent most cent values exactly, so the two sides rounded differently and amounts disagreed by a cent here and there. Rounding, precision, scale — that was the root cause.","The ending I care about is prevention as a mechanism: money is DECIMAL end to end, type contracts at model boundaries, and an amount reconciliation check in the pre-delivery validation gate — the count-at-every-stage pattern — so this class of bug stops a delivery instead of reaching a client."]},"scriptKind":"bespoke","solution":"S: Two models disagreed on amounts in a client delivery.\nA: Join on transaction_id, CASE flag mismatches, sample + count, check source then transformation.\nRoot cause: DECIMAL(10,2) vs FLOAT rounding differently.\nPrevention: DECIMAL end to end for money + reconciliation test in the validation gate.","tags":["story","debugging","your-work"],"title":"Story: the amount mismatch (DECIMAL vs FLOAT)","topic":"Debugging","track":"Stories"},{"anchor":"Your work","checks":["Pattern + gates, concretely","Failure mode it prevents is specific","No invented metrics"],"context":null,"followUp":null,"hint":"Marketing, not fiction: describe the pattern and checks on record; do not invent client counts or savings numbers.","id":"story-dag-factory","level":2,"minutes":12,"prompt":"Tell how config-driven DAG generation plus validation at every stage changed client deliveries: counts, grain fan-out, filter/dedup/late rows, stop-on-failure. What broke before this existed?","script":{"close":"So the story: config-driven generation ended the drift, stage gates with real counts caught bad data in the pipeline, and stop-on-failure meant clients stopped being our QA department.","open":"We had many client deliveries in Airflow with the same structural shape — land, transform, validate, deliver — and hand-built DAGs for each one. Hand-built means drift: one client's pipeline gets a check another's doesn't, and nobody can say exactly what any given delivery validates. So we built a DAG Factory: DAGs generated from config, one pattern, many clients, validation gates built into the pattern itself.","talk":["The gates are the substance. Row counts at every stage, in versus out, so silent drops and duplications surface as count breaks. Grain checks for fan-out, because a multiplying join inflates every amount downstream. Explicit handling of filter, dedup, and late-row cases, so legitimate count changes are distinguishable from bugs. And amount reconciliation before delivery — which earned its keep when two models disagreed on amounts because one was DECIMAL(10,2) and the other FLOAT.","The policy decision: validation failure stops the delivery. The file does not go out. I'd defend that trade explicitly — a late delivery is a conversation, wrong numbers at a client are a trust event. And I'd keep the claims honest: I can describe the pattern and the checks concretely; I won't invent client counts or savings percentages I don't actually know."]},"scriptKind":"bespoke","solution":"S: Many similar client deliveries, hand-built DAGs drift.\nA: DAG Factory from config; validation gates between stages — counts, grain checks, dedup/late-row handling.\nR: Bad data stops before delivery instead of reaching clients.\nNumbers only if you actually know them.","tags":["story","airflow","your-work"],"title":"Story: DAG Factory and validation gates","topic":"Pipelines","track":"Stories"},{"anchor":"Story scaffold","checks":["Stack first, no education in the 30s version","Two proof points with numbers","Employers generic, work specific"],"context":null,"followUp":null,"hint":"On-record framing: 'We're a data engineering firm that builds and runs data platforms for clients across different industries — supply chain, healthcare claims, and a few others. The domain changes with the client.'","id":"story-intro","level":1,"minutes":8,"prompt":"30-second and 2-minute versions. Lead with the stack, not education: dbt staging extracting VARIANT once, intermediates ephemeral/views, marts tables/dynamic tables, incremental is_incremental(), dbt tests, 60 → 15 min; Airflow DAG Factory with validation. Company described vaguely and generically.","script":{"close":"Then I'd hand it back: 'Happy to go deeper on any of those — the Snowflake performance work and the delivery validation pattern are probably the most relevant here.'","open":"The thirty-second version, stack first: I'm a data engineer building data platforms for clients across industries — supply chain, healthcare claims, a few others; the domain changes with the client. My core stack is Snowflake, dbt, and Airflow, with Databricks and Spark for the heavier processing. Two recent proof points: a claims pipeline where extracting VARIANT once into staging took the key query from sixty to fifteen minutes as volume grew to 250 GB a day, and config-driven Airflow deliveries with validation gates that stop bad data before it reaches clients.","talk":["The two-minute version adds the second performance story and the patterns. On Databricks, a shipment-tracking job over nested JSON went from over two hours to about forty minutes by fixing grain, pruning columns before shuffles, and broadcasting small joins — diagnosis from the Spark UI, verified by stage timings. In dbt, my pattern is staging that extracts semi-structured data once, ephemeral intermediates, marts as tables or dynamic tables, incremental models with is_incremental() and a lookback window, tests on keys and money.","I'd also name the reliability thread, because it's real: CDC-style merges — land, dedupe latest-per-key, merge, flag deletes — Fivetran ingestion with dbt full refreshes where volume allows, and reconciliation gates, which caught an amount mismatch that turned out to be DECIMAL(10,2) versus FLOAT. Employers stay generic; the work stays specific, with numbers I can defend.","Notice what's not in there: education in the thirty-second version, and any claim I can't back. If they want the concepts I'm still building — streaming at scale, say — I'll label them as concepts and reason from principles rather than dressing them up as experience."]},"scriptKind":"bespoke","solution":"30s: DE across client platforms; Snowflake/dbt/Airflow core, Databricks/Spark too. Recent: claims pipeline 60->15 min at 250 GB/day; config-driven Airflow deliveries with validation gates.\n2m: add the shipment job (>2h -> ~40 min) and CDC/merge work.\nGeneric about employers; specific about the work.","tags":["story","intro"],"title":"Tell me about yourself (stack-first)","topic":"Intro","track":"Stories"},{"anchor":"Story scaffold","checks":["Real event, chosen deliberately","Ownership specific","Change is a mechanism with evidence"],"context":null,"followUp":null,"hint":"Top-tier behavioral probes ownership: 'my part' must be specific, and the change must be a mechanism (checklist, validation gate, communication habit), not a resolution.","id":"story-failure","level":2,"minutes":15,"prompt":"Pick a real failure from your work pool — do not default to the obvious recent one without deciding deliberately. Fill the scaffold in your practice note: what happened, your part in it, what you changed afterward, evidence the change stuck.","script":null,"scriptKind":"composed","solution":"Scaffold to fill from real work only:\nSituation (1-2 sentences, stakes):\nMy part (specific, owned):\nWhat I changed (mechanism, not intention):\nEvidence it stuck (later instance):\nWrite it in the note field; rate Solid only when you can tell it without reading.","tags":["story","behavioral"],"title":"Story scaffold: a failure and what changed","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Other side stated fairly","Behavior change concrete","Result evidenced, not asserted"],"context":null,"followUp":null,"hint":"The strongest versions show the feedback changing behavior measurably. Legibility work — ticket comments, written confirmation, proactive updates — is real material if it fits the event you pick.","id":"story-feedback-conflict","level":2,"minutes":15,"prompt":"Two scaffolds: (1) critical feedback you received and how you improved; (2) a conflict with a stakeholder/teammate and how it resolved. Fill both from real work in your notes. What did the other person need that you initially missed?","script":null,"scriptKind":"composed","solution":"Scaffold (each):\nFeedback/conflict (their words, fairly stated):\nMy first reaction vs what they actually needed:\nWhat I changed:\nResult + how I know:\nFill from real events only; no composite characters.","tags":["story","behavioral"],"title":"Story scaffold: critical feedback / conflict","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Decision genuinely yours","Risk-bounding explicit","Outcome honest, including costs"],"context":null,"followUp":null,"hint":"Autonomy stories land when the blast radius was considered: reversible first, validation gates, communicating before/after. Pick the event before polishing the telling.","id":"story-freedom-responsibility","level":3,"minutes":12,"prompt":"Top-tier prompt: a time you had freedom/autonomy and what you did with it — or made a decision without waiting for permission. Fill from real work. What was the risk, and how did you bound it?","script":null,"scriptKind":"composed","solution":"Scaffold:\nSituation + the freedom I actually had:\nDecision I made without waiting:\nHow I bounded the risk (reversibility, validation, comms):\nOutcome + what I would repeat:\nReal event only — write it in the note.","tags":["story","behavioral","top-tier"],"title":"Story scaffold: freedom and responsibility","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Specific to the work, not the brand","Growth area owned honestly","No disparagement, no invented passion"],"context":null,"followUp":null,"hint":"Strong versions are specific about the work (scale, streaming, product data) and honest about growth areas. Generic praise reads as filler; criticism of current employers reads as risk.","id":"story-why-top-tier","level":2,"minutes":10,"prompt":"Answer 'why here, why now' without flattery or disparaging current work. Scaffold: what scale/problem attracts you, what you bring that matches, what you want to grow into. Fill from your real reasons in the note; tailor the company-specific sentence per target.","script":null,"scriptKind":"composed","solution":"Scaffold:\nThe work that attracts me (specific systems/scale):\nWhat I bring that matches (proof points, numbers):\nWhat I want to grow into (honest gap + plan):\nWhy now (timing that is true):\nOne sentence tailored per company; rest reusable.","tags":["story","motivation"],"title":"Story scaffold: why this company / why now","topic":"Motivation","track":"Stories"},{"anchor":"Story scaffold","checks":["Real event, ambiguity genuine","Clarification mechanism concrete","Course correction shown, not hidden"],"context":null,"followUp":null,"hint":"Interviewers listen for: clarifying questions, smallest useful slice, written confirmation of decisions, and course corrections without drama. Legibility habits are real material here if they fit the event.","id":"story-ambiguity","level":2,"minutes":12,"prompt":"A project where requirements were vague or shifting. Fill from real work: how you pinned down the actual need, what you built first to learn, how you kept stakeholders aligned as the picture changed.","script":null,"scriptKind":"composed","solution":"Scaffold:\nSituation + what was ambiguous:\nHow I clarified (questions, prototype, written recap):\nFirst slice I shipped to learn:\nHow alignment was maintained as scope moved:\nOutcome + what I would do earlier next time:","tags":["story","behavioral"],"title":"Story scaffold: working through ambiguity","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Explicit cut list","Tradeoff communicated proactively","Retrospective honest"],"context":null,"followUp":null,"hint":"The cut list is the story: naming what did not get done and who agreed. Validation/reliability work protected vs features cut — or the reverse, defended with reasons.","id":"story-prioritization","level":2,"minutes":12,"prompt":"Too much work, fixed deadline. Fill from real work: how you ranked (impact, risk, dependencies), what you explicitly cut or deferred, how you communicated the tradeoff, and whether the call was right.","script":null,"scriptKind":"composed","solution":"Scaffold:\nSituation + deadline + competing demands:\nRanking criteria I used:\nWhat I cut/deferred, and who agreed:\nHow I communicated it (before, not after):\nOutcome + retrospective on the call:","tags":["story","behavioral"],"title":"Story scaffold: prioritization under deadline","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Both sides stated fairly","Reconciliation evidence","Governed definition as the ending"],"context":null,"followUp":null,"hint":"The skill: showing both numbers can be 'right' under different definitions, then forcing an explicit decision with an owner. Data reconciliation as diplomacy.","id":"story-stakeholder-definition","level":2,"minutes":12,"prompt":"Two stakeholders, two definitions of the same metric, both certain. Fill from real work or build from the paid-amount pattern: how you surfaced the definitional difference, got one governed definition, and handled the losing side.","script":null,"scriptKind":"composed","solution":"Scaffold:\nThe disagreement (both definitions, fairly stated):\nHow I proved it was definitional (reconciliation):\nDecision process + owner of the definition:\nHow the change was rolled out/communicated:\nWhat prevented recurrence (governed metric):","tags":["story","behavioral","metrics"],"title":"Story scaffold: stakeholder metric disagreement","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Starting point honest","Verification while learning","Deliverable concrete"],"context":null,"followUp":null,"hint":"Credibility comes from the verification story: tests, validation counts, comparing against known-good output while learning. 'Read the docs' alone is not a method.","id":"story-learned-fast","level":1,"minutes":10,"prompt":"A tool you had to become productive in quickly (dbt, Databricks, a cloud service — pick a real one). Fill the scaffold: starting point honestly stated, learning approach, first real deliverable, how you verified correctness while still new.","script":null,"scriptKind":"composed","solution":"Scaffold:\nTool + starting point (honest):\nLearning approach (docs, small build, pairing):\nFirst deliverable + timeline:\nHow I verified correctness while inexperienced:\nWhat I would learn differently now:","tags":["story","behavioral"],"title":"Story scaffold: learned a technology fast","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Risk quantified, not vibes","Alternative offered","Honest ending either way"],"context":null,"followUp":null,"hint":"Pushback lands when it carries an alternative and quantified risk, not just refusal. If the other side overruled you, tell that ending honestly too.","id":"story-saying-no","level":3,"minutes":12,"prompt":"A request you pushed back on: unsafe shortcut, impossible deadline, wrong technical direction. Fill from real work: how you framed the risk, the alternative you offered, and how the relationship survived it.","script":null,"scriptKind":"composed","solution":"Scaffold:\nThe request + why it was wrong/risky:\nHow I framed it (evidence, blast radius):\nAlternative I offered:\nOutcome (including if overruled):\nRelationship afterward:","tags":["story","behavioral","top-tier"],"title":"Story scaffold: pushing back / saying no","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Interface/contract concrete","Other team credited","Friction not airbrushed out"],"context":null,"followUp":null,"hint":"Interfaces are the story: schema contracts, SLAs, shared validation. Credit the other team specifically; solo-hero framing fails this prompt.","id":"story-collaboration","level":2,"minutes":12,"prompt":"Work that required another team (platform, analytics, client engineers). Fill from real work: the interface/contract between teams, where friction appeared, how you resolved it, what you would formalize earlier.","script":null,"scriptKind":"composed","solution":"Scaffold:\nTeams + shared goal:\nInterface/contract between us:\nFriction point + resolution:\nCredit where due (specific):\nWhat I would formalize earlier next time:","tags":["story","behavioral"],"title":"Story scaffold: collaboration across teams","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Detection path honest","Proactive communication shown","Experience boundary stated if applicable"],"context":null,"followUp":null,"hint":"Communication cadence is graded: who heard what, when, before they discovered it themselves. Prevention mechanism closes the story.","id":"story-incident-comms","level":2,"minutes":12,"prompt":"A production data incident: bad delivery, failed pipeline, wrong numbers reaching consumers. Fill from real work (the amount-mismatch or SFTP delivery patterns may fit): detection, communication cadence, fix, prevention. If you have never owned on-call, say that boundary plainly and tell the closest real incident.","script":null,"scriptKind":"composed","solution":"Scaffold:\nIncident + blast radius:\nDetection (how we knew, how fast):\nCommunication (who, when, cadence, before discovery):\nFix + validation of recovery:\nPrevention mechanism added:","tags":["story","behavioral","incident"],"title":"Story scaffold: incident communication","topic":"Behavioral","track":"Stories"},{"anchor":"Story scaffold","checks":["Options compared, not just chosen one","Estimates labeled as estimates","Revisit trigger named"],"context":null,"followUp":null,"hint":"Frame as: options, measured/estimated costs, SLA constraint, decision, revisit trigger. Numbers only where you actually know them; labeled estimates otherwise.","id":"story-cost-tradeoff","level":2,"minutes":11,"prompt":"A decision where faster cost more or cheaper was slower: warehouse sizing, full refresh vs incremental, broadcast vs shuffle. Anchor to real patterns you know (full-refresh dbt jobs, staging extraction) without inventing bill numbers.","script":null,"scriptKind":"composed","solution":"Scaffold:\nDecision + options considered:\nCost/speed of each (measured or labeled estimate):\nConstraint that decided it (SLA, correctness):\nDecision + revisit trigger:\nOutcome:","tags":["story","cost"],"title":"Story scaffold: cost vs speed tradeoff","topic":"Performance","track":"Stories"},{"anchor":"Story scaffold","checks":["Questions reveal working reality","Two tailored per company","Walk-away criteria decided beforehand"],"context":null,"followUp":null,"hint":"Good questions double as evaluation: you are interviewing them on reliability culture, growth, and whether the role is building or babysitting. Remote-only and role scope are legitimate screens — ask early, politely.","id":"story-questions-to-ask","level":1,"minutes":8,"prompt":"Prepare five questions that reveal how the team actually works: data quality ownership, on-call, stack decisions, success metrics for the role, biggest current pain. Tailor two per company. What answers would make you walk away?","script":null,"scriptKind":"composed","solution":"Core five:\n1. What does data quality ownership look like here?\n2. On-call: rotation, alert volume, recent incident?\n3. Stack: what is settled vs up for change?\n4. Success in this role at 6 months looks like?\n5. Biggest data pain the team has right now?\nWalk-away signals: decide yours in advance.","tags":["story","interview-questions"],"title":"Questions to ask the interviewer","topic":"Motivation","track":"Stories"},{"anchor":"Story scaffold","checks":["One project, full depth: alternatives rejected with reasons","Every number defensible; approximations labeled","Measurement method stated, not just results","Failure/surprise and 5x plan included unprompted"],"context":"Pick ONE project — strongest candidates on record: claims VARIANT extract-once (80 -> 250 GB/day, 60 -> 15 min) or Databricks shipment (>2h -> ~40 min).","followUp":"What was your role vs the team's? How do you know the improvement was your change?","hint":"Depth beats breadth: one project, every layer. Measurement story matters as much as the fix — stage timings in the Spark UI, query time before/after at stated volume. Rejected alternatives (bigger warehouse, query-by-query fixes) show judgment; naming them unprompted is the senior signal.","id":"story-tt-bar-raiser","level":3,"minutes":25,"prompt":"Timed, 25 min prep. Structure the 45-minute deep dive: problem and stakes, constraints, alternatives you rejected and why, your specific decisions, numbers and how they were measured, what failed or surprised you, what you would do at 5x scale, and what you would do differently. Every number must be one you can defend; approximate numbers said as approximate. Follow-up: 'What was your role vs the team's?' and 'How do you know the improvement was your change?'","script":null,"scriptKind":"composed","solution":"Spine (claims version):\n1. Problem: claims landing as VARIANT JSON in Snowflake; every consumer re-parsing nested payloads; volume growing 80 -> 250 GB/day; key query ~60 min.\n2. Alternatives rejected: bigger warehouse (rents speed, keeps parse-per-query cost and inconsistent field logic); per-query optimization (fixes one consumer, not fifteen).\n3. Decision: extract once in dbt staging into typed columns; intermediates ephemeral/views; marts tables/dynamic tables; not_null/unique tests on keys because a missing JSON field extracts as NULL silently.\n4. Result: key query ~60 -> ~15 min while volume tripled. Measured how: query timings before/after on comparable data; say 'about' where it is about.\n5. Surprises/failures: silent NULLs from missing fields; late data vs incremental filters needing a lookback.\n6. At 5x: clustering on real filter columns, incremental merges over full refresh where volume justifies it, cost per consumer tracked.\n7. Differently: validation gates and tests from day one, not after the first silent-NULL scare.\nRole vs team: claim your decisions precisely, credit the rest. Attribution: one change at a time, measured each — that is how you know.","tags":["top-tier-set","netflix-airbnb-bar","deep-dive","bar-raiser"],"title":"Bar-raiser deep dive: defend one project for 45 minutes","topic":"Behavioral","track":"Stories"}],"generator":{"followUps":["What would you do differently? — a real, specific answer tied to the story (earlier validation gate, measure before optimizing), not generic humility.","How did you measure that? — the exact numbers and where they came from; if a number is approximate, say 'about' and mean it.","What was your role versus the team's? — claim your part precisely and credit the rest; precision here is what makes the whole story believable."],"scaffoldMaterial":{"story-ambiguity":"Adaptable material: the Databricks shipment job — 'it's slow' with no single obvious cause, worked by reading the Spark UI (uneven tasks), checking row counts around flattening (grain), and shuffle size, one verified fix at a time until >2h became ~40 min. That's ambiguity resolved by measurement; only keep the parts you actually remember.","story-collaboration":"Adaptable material: the DAG Factory pattern — one config-driven pipeline shape serving many client deliveries, which only works if the pattern, the counts-at-every-stage gates, and the stop-on-failure policy are shared agreements rather than one person's habit. Describe the collaboration you actually did; don't invent teammates or meetings.","story-cost-tradeoff":"Adaptable material: two real ones. Fivetran + dbt full refresh — paying compute for correctness and simplicity while volume allows, instead of incremental complexity. And the claims pipeline — extract VARIANT once (60 → 15 min at 250 GB/day) instead of renting a bigger warehouse to parse JSON per query. Both are 'spend where it buys correctness, not where it hides architecture'.","story-failure":"Your strongest material here is the amount-mismatch incident: two models disagreeing on amounts in a client delivery, root cause DECIMAL(10,2) vs FLOAT rounding differently, prevention via type contracts and a reconciliation gate. Tell what you missed before the gate existed, what changed after, and verify every detail against memory before using it.","story-incident-comms":"Adaptable material: the Airflow SFTP delivery failure — isolate the failed stage, rerun only that stage on idempotent tasks, prove completeness with reconciled counts before redelivery. The communication spine is 'what failed, what's affected, what we've proven about the fix' — in that order, with numbers.","story-learned-fast":"Adaptable material: the dbt pattern itself — staging extracting VARIANT once, ephemeral intermediates, incremental is_incremental() with lookback, dynamic-table marts — or Fivetran + dbt full refresh. Pick the one you genuinely ramped on, and be specific about what you built first versus what you added after it bit you (late data is the honest example).","story-prioritization":"Adaptable material: the claims pipeline at 80 → 250 GB/day — choosing the extract-once staging change (60 → 15 min for every consumer) over narrower query-by-query fixes. Frame the tradeoff you actually weighed; don't invent a deadline or stakeholder you don't remember.","story-questions-to-ask":"Ground your questions in your real stack so they read as a peer's questions: how they handle CDC merges and late data, where validation gates sit before client-facing delivery, dbt incremental versus full-refresh policy, and what their equivalent of the 80 → 250 GB/day growth problem looks like. Specific questions signal you've operated these systems.","story-saying-no":"Adaptable material: the stop-on-failure validation gate — refusing to deliver when counts or amounts don't reconcile, even under delivery pressure, because shipping wrong numbers is a trust event and shipping late is a conversation. That's a principled 'no' with a mechanism behind it; only add pressure details you actually remember.","story-stakeholder-definition":"Adaptable material: amount reconciliation — two models, two answers, and the definition that settled it was mechanical: DECIMAL(10,2) vs FLOAT, rounding/precision/scale. A metric disagreement resolved by finding the type-level cause and then encoding it in a validation gate. Keep any stakeholder details to what you genuinely recall."},"topicTalk":{"Stories:Behavioral":"Behavioral answers: a real situation, my specific action — not the team's — the result, and what changed afterward. Short enough to hold attention, concrete enough to survive follow-ups."},"trackOpen":["I'll tell it as situation, what I measured or decided, the action, and the result — with the numbers I can actually defend.","Let me give you the short version first, then the detail, and I'll keep the claims to what I actually did."]},"track":"Stories"}
+{
+  "exercises": [
+    {
+      "anchor": "Your work",
+      "checks": [
+        "2-minute and 5-minute versions both land",
+        "Numbers: 80→250 GB/day, 60→15 min, nothing invented",
+        "Ends with a next step, not just the win"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the claims story. Lead with the measurement that convicted the VARIANT parsing — cost scaled with how many queries touched the data — not with tool names. Numbers: 80 → 250 GB/day, 60 → 15 min, said as “about”.",
+      "id": "story-snowflake-variant",
+      "level": 2,
+      "minutes": 15,
+      "prompt": "Tell me about a project you're proud of — what was the problem, what did you do, and how do you know it worked?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column — the encounter inside the claim, provider and patient inside the encounter, a services array on the side. Every downstream query re-parsed that JSON to get at the same handful of fields. As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes.”\n\nTask\n“My job was to make the pipeline fast again — but the diagnosis mattered more than the fix. The tell was that cost scaled with how many queries touched the data, not just how much data there was: parse-per-row, per query, and no pruning possible on a path expression inside a blob. That convicted the architecture, not the warehouse size. A bigger warehouse would have rented our way out of a design problem.”\n\nAction\n“So I moved the parsing to the boundary. In dbt staging, we extract the VARIANT once into typed columns — claim_id, encounter_id, encounter_date, provider_id, patient_id, status — with real casts, so downstream reads plain columns. Intermediates stayed ephemeral or views; marts were tables and dynamic tables.”\n\n“One behavior I guarded explicitly: a missing field in the JSON extracts as NULL, not an error. So the staging models carry not_null tests on the keys — otherwise a source rename silently zeroes out a column instead of failing loudly.”\n\nResult\n“The key query went from about sixty minutes to about fifteen — while volume tripled, 80 to 250 GB a day. And every consumer got faster at once, because there was one place defining what provider_id means instead of fifteen queries each writing the path slightly differently.”\n\n“The lesson I took: VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary. At the next 5x I'd cluster staging on the real filter columns and move to incremental merges with a lookback window for late claims.”",
+      "tags": [
+        "story",
+        "snowflake",
+        "your-work"
+      ],
+      "title": "Tell me about a project you're proud of",
+      "topic": "Performance",
+      "track": "Stories",
+      "story": "Claims pipeline: extract VARIANT once, 60 → 15 minutes",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "Prioritization",
+          "id": "story-prioritization"
+        },
+        {
+          "label": "Cost vs speed",
+          "id": "story-cost-tradeoff"
+        },
+        {
+          "label": "Bar-raiser deep dive",
+          "id": "story-tt-bar-raiser"
+        },
+        {
+          "label": "Tell me about yourself",
+          "id": "story-intro"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Healthcare claims were landing in Snowflake as nested JSON in a VARIANT column — the encounter inside the claim, provider and patient inside the encounter, a services array on the side. Every downstream query re-parsed that JSON to get at the same handful of fields. As volume grew from about 80 to 250 GB a day, the key query degraded to roughly sixty minutes.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My job was to make the pipeline fast again — but the diagnosis mattered more than the fix. The tell was that cost scaled with how many queries touched the data, not just how much data there was: parse-per-row, per query, and no pruning possible on a path expression inside a blob. That convicted the architecture, not the warehouse size. A bigger warehouse would have rented our way out of a design problem.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“So I moved the parsing to the boundary. In dbt staging, we extract the VARIANT once into typed columns — claim_id, encounter_id, encounter_date, provider_id, patient_id, status — with real casts, so downstream reads plain columns. Intermediates stayed ephemeral or views; marts were tables and dynamic tables.”",
+            "“One behavior I guarded explicitly: a missing field in the JSON extracts as NULL, not an error. So the staging models carry not_null tests on the keys — otherwise a source rename silently zeroes out a column instead of failing loudly.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The key query went from about sixty minutes to about fifteen — while volume tripled, 80 to 250 GB a day. And every consumer got faster at once, because there was one place defining what provider_id means instead of fifteen queries each writing the path slightly differently.”",
+            "“The lesson I took: VARIANT is a landing format, not a query format. Parse at the boundary, once, and make tests guard the boundary. At the next 5x I'd cluster staging on the real filter columns and move to incremental merges with a lookback window for late claims.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Your work",
+      "checks": [
+        "Diagnosis before fixes",
+        "Grain/columns/broadcast each tied to a symptom",
+        "No invented dead ends"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the shipment story diagnosis-first: uneven tasks (skew), flattening grain (intermediate blow-up), shuffle width (column pruning). Each fix verified against stage timings.",
+      "id": "story-databricks-shipment",
+      "level": 2,
+      "minutes": 15,
+      "prompt": "Tell me about the hardest technical problem you've worked on. How did you figure out what was actually wrong?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“A shipment-tracking job on Databricks was running over two hours. It processed nested JSON, flattened by grain, and the runtime had crept up until it was a problem. Nobody could point at one obvious cause — which is usually the sign the cause is the data shape, not a single bad line.”\n\nTask\n“I owned getting it fast again, and I wanted the diagnosis before the fixes, because Spark gives you a hundred knobs to turn blindly and most of them are superstition.”\n\nAction\n“The Spark UI told the first part: a stage where a few tasks ran far longer than the median — classic skew, uneven partitions, most executors idle waiting on stragglers. The second part was row counts around the flattening: exploding nested arrays multiplies rows, and if the flattened grain is finer than downstream actually needs, you've built a huge intermediate and every shuffle after it carries that weight. Third, shuffle size — we were hauling columns through shuffles that nothing downstream read.”\n\n“So the fixes, in impact order: fix the grain so the intermediate isn't inflated, prune columns early before they hit a shuffle, and broadcast the small side of joins so the big side stays put. One change at a time, verified against stage timings before moving on — keep what the numbers support.”\n\nResult\n“Over two hours down to about forty minutes, same output. The broader point: Spark performance is usually data shape — grain, skew, column width — before it's configuration. The knobs are the last resort, not the first.”",
+      "tags": [
+        "story",
+        "spark",
+        "your-work"
+      ],
+      "title": "Tell me about the hardest technical problem you've solved",
+      "topic": "Performance",
+      "track": "Stories",
+      "story": "Databricks shipment job: >2 hours → ~40 minutes",
+      "verify": "If they probe for a dead end — something you tried that didn't work — only name one you actually remember. Saying “I don't remember a big dead end; I worked from the Spark UI” beats inventing one.",
+      "alsoFits": [
+        {
+          "label": "Working through ambiguity",
+          "id": "story-ambiguity"
+        },
+        {
+          "label": "Tell me about yourself",
+          "id": "story-intro"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“A shipment-tracking job on Databricks was running over two hours. It processed nested JSON, flattened by grain, and the runtime had crept up until it was a problem. Nobody could point at one obvious cause — which is usually the sign the cause is the data shape, not a single bad line.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“I owned getting it fast again, and I wanted the diagnosis before the fixes, because Spark gives you a hundred knobs to turn blindly and most of them are superstition.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“The Spark UI told the first part: a stage where a few tasks ran far longer than the median — classic skew, uneven partitions, most executors idle waiting on stragglers. The second part was row counts around the flattening: exploding nested arrays multiplies rows, and if the flattened grain is finer than downstream actually needs, you've built a huge intermediate and every shuffle after it carries that weight. Third, shuffle size — we were hauling columns through shuffles that nothing downstream read.”",
+            "“So the fixes, in impact order: fix the grain so the intermediate isn't inflated, prune columns early before they hit a shuffle, and broadcast the small side of joins so the big side stays put. One change at a time, verified against stage timings before moving on — keep what the numbers support.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Over two hours down to about forty minutes, same output. The broader point: Spark performance is usually data shape — grain, skew, column width — before it's configuration. The knobs are the last resort, not the first.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Your work",
+      "checks": [
+        "Investigation order narrated",
+        "Root cause exact: precision/scale",
+        "Prevention is a mechanism, not 'be careful'"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the amount-mismatch story in investigation order: localize with a join + CASE flag, read the pattern (cent-level = rounding), source vs transformation, types. End on prevention as a mechanism.",
+      "id": "story-amount-mismatch",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a difficult bug you tracked down. Walk me through how you investigated it.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“This is from a client delivery on Airflow. Two models were supposed to agree on amount per transaction, and they didn't. The interesting part is that the business logic was fine — the bug was in the types.”\n\nTask\n“I had to find where they disagreed and why, before that delivery went out. Wrong amounts at a client are a trust event, so ‘close enough’ was never on the table.”\n\nAction\n“First, localize. I joined both models on transaction_id, CASE-flagged match versus mismatch, and counted and sampled the mismatches. The pattern mattered: the differences were tiny, cent-level, which points at rounding rather than logic or missing rows. I also checked row counts on both sides, because ids present on only one side would have been a different bug — filter, dedup, or late rows — and an inner join hides those.”\n\n“Then source versus transformation. The source data checked out, so I compared how each model carried the amount. One side was DECIMAL(10,2); the other was FLOAT. Float can't represent most cent values exactly, so the two sides rounded differently and amounts disagreed by a cent here and there. Rounding, precision, scale — that was the root cause.”\n\nResult\n“The fix was aligning the types, but the ending I care about is prevention as a mechanism: money is DECIMAL end to end, type contracts at model boundaries, and an amount-reconciliation check in the pre-delivery validation gate, so this class of bug stops a delivery instead of reaching a client.”\n\n“One-line moral: when amounts disagree by a cent, check the types before you check the logic.”",
+      "tags": [
+        "story",
+        "debugging",
+        "your-work"
+      ],
+      "title": "Tell me about a bug you hunted down",
+      "topic": "Debugging",
+      "track": "Stories",
+      "story": "The amount mismatch: DECIMAL(10,2) vs FLOAT",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "A failure and what changed",
+          "id": "story-failure"
+        },
+        {
+          "label": "Incident communication",
+          "id": "story-incident-comms"
+        },
+        {
+          "label": "Metric disagreement",
+          "id": "story-stakeholder-definition"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“This is from a client delivery on Airflow. Two models were supposed to agree on amount per transaction, and they didn't. The interesting part is that the business logic was fine — the bug was in the types.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“I had to find where they disagreed and why, before that delivery went out. Wrong amounts at a client are a trust event, so ‘close enough’ was never on the table.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“First, localize. I joined both models on transaction_id, CASE-flagged match versus mismatch, and counted and sampled the mismatches. The pattern mattered: the differences were tiny, cent-level, which points at rounding rather than logic or missing rows. I also checked row counts on both sides, because ids present on only one side would have been a different bug — filter, dedup, or late rows — and an inner join hides those.”",
+            "“Then source versus transformation. The source data checked out, so I compared how each model carried the amount. One side was DECIMAL(10,2); the other was FLOAT. Float can't represent most cent values exactly, so the two sides rounded differently and amounts disagreed by a cent here and there. Rounding, precision, scale — that was the root cause.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The fix was aligning the types, but the ending I care about is prevention as a mechanism: money is DECIMAL end to end, type contracts at model boundaries, and an amount-reconciliation check in the pre-delivery validation gate, so this class of bug stops a delivery instead of reaching a client.”",
+            "“One-line moral: when amounts disagree by a cent, check the types before you check the logic.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Your work",
+      "checks": [
+        "Pattern + gates, concretely",
+        "Failure mode it prevents is specific",
+        "No invented metrics"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the DAG Factory story: hand-built drift → config-driven generation, gates with real counts, stop-on-failure defended as a trade. No invented client counts or savings.",
+      "id": "story-dag-factory",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a system or platform you built that other people relied on.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“We had many client deliveries in Airflow with the same structural shape — land, transform, validate, deliver — and hand-built DAGs for each one. Hand-built means drift: one client's pipeline gets a check another's doesn't, and nobody can say exactly what any given delivery validates.”\n\nTask\n“The task was to make deliveries consistent and safe without rebuilding every pipeline by hand each time — one pattern, many clients, with the safety checks built into the pattern itself rather than remembered per pipeline.”\n\nAction\n“We built a DAG Factory: DAGs generated from config, so a new delivery is a config entry, not a new hand-written DAG. The gates are the substance. Row counts at every stage, in versus out, so silent drops and duplications surface as count breaks. Grain checks for fan-out, because a multiplying join inflates every amount downstream. Explicit handling of filter, dedup, and late-row cases, so legitimate count changes are distinguishable from bugs. And amount reconciliation before delivery — which earned its keep when two models disagreed on amounts because one was DECIMAL(10,2) and the other FLOAT.”\n\n“The policy decision: validation failure stops the delivery. The file does not go out.”\n\nResult\n“Config-driven generation ended the drift, stage gates with real counts caught bad data inside the pipeline, and stop-on-failure meant clients stopped being our QA department. I'd defend that trade explicitly: a late delivery is a conversation; wrong numbers at a client are a trust event.”\n\n“I'll keep the claims honest — I can describe the pattern and the checks concretely; I won't invent client counts or savings percentages I don't actually know.”",
+      "tags": [
+        "story",
+        "airflow",
+        "your-work"
+      ],
+      "title": "Tell me about a system you built",
+      "topic": "Pipelines",
+      "track": "Stories",
+      "story": "DAG Factory: config-driven pipelines + validation gates",
+      "verify": "Be precise about your part versus the team's if they ask — claim the decisions that were yours, credit the rest.",
+      "alsoFits": [
+        {
+          "label": "Pushing back / saying no",
+          "id": "story-saying-no"
+        },
+        {
+          "label": "Collaboration across teams",
+          "id": "story-collaboration"
+        },
+        {
+          "label": "Freedom and responsibility",
+          "id": "story-freedom-responsibility"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“We had many client deliveries in Airflow with the same structural shape — land, transform, validate, deliver — and hand-built DAGs for each one. Hand-built means drift: one client's pipeline gets a check another's doesn't, and nobody can say exactly what any given delivery validates.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“The task was to make deliveries consistent and safe without rebuilding every pipeline by hand each time — one pattern, many clients, with the safety checks built into the pattern itself rather than remembered per pipeline.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“We built a DAG Factory: DAGs generated from config, so a new delivery is a config entry, not a new hand-written DAG. The gates are the substance. Row counts at every stage, in versus out, so silent drops and duplications surface as count breaks. Grain checks for fan-out, because a multiplying join inflates every amount downstream. Explicit handling of filter, dedup, and late-row cases, so legitimate count changes are distinguishable from bugs. And amount reconciliation before delivery — which earned its keep when two models disagreed on amounts because one was DECIMAL(10,2) and the other FLOAT.”",
+            "“The policy decision: validation failure stops the delivery. The file does not go out.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Config-driven generation ended the drift, stage gates with real counts caught bad data inside the pipeline, and stop-on-failure meant clients stopped being our QA department. I'd defend that trade explicitly: a late delivery is a conversation; wrong numbers at a client are a trust event.”",
+            "“I'll keep the claims honest — I can describe the pattern and the checks concretely; I won't invent client counts or savings percentages I don't actually know.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Stack first, no education in the 30s version",
+        "Two proof points with numbers",
+        "Employers generic, work specific"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Stack first, no education in the 30-second version. Employers generic, work specific, two proof points with numbers. Then hand it back and let them pick a thread.",
+      "id": "story-intro",
+      "level": 1,
+      "minutes": 8,
+      "prompt": "Tell me about yourself.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "30-second version — say this\n“I'm a data engineer building data platforms for clients across industries — supply chain, healthcare claims, a few others; the domain changes with the client. My core stack is Snowflake, dbt, and Airflow, with Databricks and Spark for the heavier processing.”\n\n“Two recent proof points: a claims pipeline where extracting VARIANT once into staging took the key query from about sixty to fifteen minutes as volume grew to 250 GB a day, and config-driven Airflow deliveries with validation gates that stop bad data before it reaches clients.”\n\n2-minute version — add this\n“On Databricks, a shipment-tracking job over nested JSON went from over two hours to about forty minutes by fixing grain, pruning columns before shuffles, and broadcasting small joins — diagnosis from the Spark UI, verified by stage timings.”\n\n“In dbt, my pattern is staging that extracts semi-structured data once, ephemeral intermediates, marts as tables or dynamic tables, incremental models with is_incremental() and a lookback window for late data, and tests on keys and money. Around that: CDC-style merges — land, dedupe latest-per-key, merge, flag deletes — Fivetran ingestion, and reconciliation gates, which once caught an amount mismatch that turned out to be DECIMAL(10,2) versus FLOAT.”\n\nHand it back\n“Happy to go deeper on any of those — the Snowflake performance work and the delivery-validation pattern are probably the most relevant here.”\n\nNotice what's not in there: education, employer names, and any claim you can't back. If they probe a concept you're still building — streaming at scale, say — label it as a concept and reason from principles rather than dressing it up as experience.",
+      "tags": [
+        "story",
+        "intro"
+      ],
+      "title": "Tell me about yourself",
+      "topic": "Intro",
+      "track": "Stories",
+      "story": "Stack-first intro, claims + DAG Factory as proof points",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "A project you're proud of",
+          "id": "story-snowflake-variant"
+        },
+        {
+          "label": "Why this company / why now",
+          "id": "story-why-top-tier"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "30-second version — say this",
+          "paragraphs": [
+            "“I'm a data engineer building data platforms for clients across industries — supply chain, healthcare claims, a few others; the domain changes with the client. My core stack is Snowflake, dbt, and Airflow, with Databricks and Spark for the heavier processing.”",
+            "“Two recent proof points: a claims pipeline where extracting VARIANT once into staging took the key query from about sixty to fifteen minutes as volume grew to 250 GB a day, and config-driven Airflow deliveries with validation gates that stop bad data before it reaches clients.”"
+          ]
+        },
+        {
+          "heading": "2-minute version — add this",
+          "paragraphs": [
+            "“On Databricks, a shipment-tracking job over nested JSON went from over two hours to about forty minutes by fixing grain, pruning columns before shuffles, and broadcasting small joins — diagnosis from the Spark UI, verified by stage timings.”",
+            "“In dbt, my pattern is staging that extracts semi-structured data once, ephemeral intermediates, marts as tables or dynamic tables, incremental models with is_incremental() and a lookback window for late data, and tests on keys and money. Around that: CDC-style merges — land, dedupe latest-per-key, merge, flag deletes — Fivetran ingestion, and reconciliation gates, which once caught an amount mismatch that turned out to be DECIMAL(10,2) versus FLOAT.”"
+          ]
+        },
+        {
+          "heading": "Hand it back",
+          "paragraphs": [
+            "“Happy to go deeper on any of those — the Snowflake performance work and the delivery-validation pattern are probably the most relevant here.”",
+            "Notice what's not in there: education, employer names, and any claim you can't back. If they probe a concept you're still building — streaming at scale, say — label it as a concept and reason from principles rather than dressing it up as experience."
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Real event, chosen deliberately",
+        "Ownership specific",
+        "Change is a mechanism with evidence"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Same amount-mismatch story, angled at your part: the types weren't contracted and no reconciliation gate existed yet, so two models could disagree all the way to delivery. Ownership specific, change is a mechanism.",
+      "id": "story-failure",
+      "level": 2,
+      "minutes": 15,
+      "prompt": "Tell me about a time you failed, or something you built went wrong. What did you learn?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“A client delivery on Airflow had two models that were supposed to agree on amount per transaction. They didn't — off by a cent here and there. The root cause, when I found it, was that one model carried amount as DECIMAL(10,2) and the other as FLOAT, and float can't represent most cent values exactly, so they rounded differently.”\n\nTask\n“Here's my part in it: that disagreement should never have survived to the delivery stage. We had no type contract at the model boundary and no reconciliation check comparing the two models, so the first ‘test’ of whether they agreed was effectively the delivery itself. The logic in both models looked right in review — and it was right. What I hadn't built was the mechanism that proves two models agree numerically, instead of trusting that they do.”\n\nAction\n“I investigated it in order: joined both models on transaction_id, CASE-flagged the mismatches, counted and sampled them. Cent-level differences pointed at rounding, not logic. Source data checked out; comparing how each side carried the amount found DECIMAL versus FLOAT. Then I fixed the types — and, more importantly, changed the system around it.”\n\n“Money became DECIMAL end to end, with type contracts at model boundaries, and an amount-reconciliation check went into the pre-delivery validation gate: if amounts don't reconcile, the delivery stops.”\n\nResult\n“The change stuck because it's a gate, not a resolution. I don't have to remember to check types — the pipeline refuses to deliver when the numbers disagree. That's the lesson I carried into everything after: correctness you have to remember isn't correctness. Build the check that makes the failure impossible to ship, and count at every stage so you can prove agreement instead of asserting it.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about a failure",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "The amount mismatch — told as the miss, not the save",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "A bug you hunted down",
+          "id": "story-amount-mismatch"
+        },
+        {
+          "label": "Incident communication",
+          "id": "story-incident-comms"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“A client delivery on Airflow had two models that were supposed to agree on amount per transaction. They didn't — off by a cent here and there. The root cause, when I found it, was that one model carried amount as DECIMAL(10,2) and the other as FLOAT, and float can't represent most cent values exactly, so they rounded differently.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“Here's my part in it: that disagreement should never have survived to the delivery stage. We had no type contract at the model boundary and no reconciliation check comparing the two models, so the first ‘test’ of whether they agreed was effectively the delivery itself. The logic in both models looked right in review — and it was right. What I hadn't built was the mechanism that proves two models agree numerically, instead of trusting that they do.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I investigated it in order: joined both models on transaction_id, CASE-flagged the mismatches, counted and sampled them. Cent-level differences pointed at rounding, not logic. Source data checked out; comparing how each side carried the amount found DECIMAL versus FLOAT. Then I fixed the types — and, more importantly, changed the system around it.”",
+            "“Money became DECIMAL end to end, with type contracts at model boundaries, and an amount-reconciliation check went into the pre-delivery validation gate: if amounts don't reconcile, the delivery stops.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The change stuck because it's a gate, not a resolution. I don't have to remember to check types — the pipeline refuses to deliver when the numbers disagree. That's the lesson I carried into everything after: correctness you have to remember isn't correctness. Build the check that makes the failure impossible to ship, and count at every stage so you can prove agreement instead of asserting it.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Other side stated fairly",
+        "Behavior change concrete",
+        "Result evidenced, not asserted"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "The honest material here is the legibility change: ticket comments, written confirmation, proactive updates. The STAR below is complete except who gave the feedback and when — fill that from real memory, or don't tell this one yet.",
+      "id": "story-feedback-conflict",
+      "level": 2,
+      "minutes": 15,
+      "prompt": "Tell me about a time you received critical feedback. How did you respond?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“The feedback I got was that my work wasn't visible enough. [Who said it, when, in roughly their words.] The work itself was getting done — pipelines built, deliveries going out — but from the outside, people couldn't see status, decisions, or blockers without coming to ask me. And I initially heard that as a style preference, which was my mistake: if a stakeholder has to chase you for status, that's a real cost you're imposing on them, and it reads as risk.”\n\nTask\n“My task was to change the behavior, not just agree with the feedback. Vague resolutions don't survive a busy week, so I needed mechanisms — habits attached to the work itself.”\n\nAction\n“Three concrete changes. First, ticket comments as I go: what I did, what I found, what's next — so the record exists without anyone asking. Second, written confirmation of decisions: after a call, a short recap of what was decided, so ambiguity surfaces immediately instead of at delivery. Third, proactive updates before I'm asked, especially when something is blocked or a number doesn't reconcile — people hear it from me first, with counts, not after they discover it.”\n\n“It's the same principle as my pipelines, honestly: counts at every stage, visible without opening the hood. I just had to apply it to myself.”\n\nResult\n“What changed is that [the concrete evidence you actually have — fewer status chases, a smoother delivery, a stakeholder who said so]. The lesson I kept: legibility is part of the engineering. A correct pipeline nobody can see into and a correct engineer nobody can see into create the same problem — other people can't plan around you, so they assume the worst.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about critical feedback you received",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Legibility: making the work visible (fill the bracket)",
+      "verify": "Fill [who / when / their words] from a real event before telling this. If you can't, practice the shape now and pick the real event in chat — do not invent a manager or a review.",
+      "alsoFits": [
+        {
+          "label": "Collaboration across teams",
+          "id": "story-collaboration"
+        },
+        {
+          "label": "Working through ambiguity",
+          "id": "story-ambiguity"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“The feedback I got was that my work wasn't visible enough. [Who said it, when, in roughly their words.] The work itself was getting done — pipelines built, deliveries going out — but from the outside, people couldn't see status, decisions, or blockers without coming to ask me. And I initially heard that as a style preference, which was my mistake: if a stakeholder has to chase you for status, that's a real cost you're imposing on them, and it reads as risk.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My task was to change the behavior, not just agree with the feedback. Vague resolutions don't survive a busy week, so I needed mechanisms — habits attached to the work itself.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“Three concrete changes. First, ticket comments as I go: what I did, what I found, what's next — so the record exists without anyone asking. Second, written confirmation of decisions: after a call, a short recap of what was decided, so ambiguity surfaces immediately instead of at delivery. Third, proactive updates before I'm asked, especially when something is blocked or a number doesn't reconcile — people hear it from me first, with counts, not after they discover it.”",
+            "“It's the same principle as my pipelines, honestly: counts at every stage, visible without opening the hood. I just had to apply it to myself.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“What changed is that [the concrete evidence you actually have — fewer status chases, a smoother delivery, a stakeholder who said so]. The lesson I kept: legibility is part of the engineering. A correct pipeline nobody can see into and a correct engineer nobody can see into create the same problem — other people can't plan around you, so they assume the worst.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Decision genuinely yours",
+        "Risk-bounding explicit",
+        "Outcome honest, including costs"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the DAG Factory story angled at the decision: standardizing the pattern and making validation failure stop the delivery. The risk-bounding — reversibility, gates, communication — is what they're grading.",
+      "id": "story-freedom-responsibility",
+      "level": 3,
+      "minutes": 12,
+      "prompt": "Tell me about a time you had a lot of freedom or autonomy. What did you do with it?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“We ran many client deliveries in Airflow, each hand-built, each drifting from the others. There was no single owner of ‘how a delivery should work’ — which meant I had room to define it, and also nobody to blame if the definition was wrong.”\n\nTask\n“The decision I took on was twofold: standardize deliveries as config-driven DAGs generated from one pattern, and — the part with real consequences — make validation failure stop the delivery. No file goes out when counts or amounts don't reconcile. That's a call that trades lateness against correctness, and I had to be able to defend it the first time it made a delivery late.”\n\nAction\n“I bounded the risk three ways. The pattern itself was conservative: land, transform, validate, deliver, with row counts at every stage, grain checks for fan-out, and explicit filter/dedup/late-row handling, so a stopped delivery came with numbers explaining exactly which stage broke and by how much. The change was reversible — config-driven generation means a bad pattern is one fix, not twenty hand-edits. And the policy was communicated before it bit: a late delivery is a conversation, wrong numbers at a client are a trust event, so we stop and explain rather than ship and apologize.”\n\nResult\n“It earned its keep when two models disagreed on amounts — DECIMAL(10,2) versus FLOAT rounding differently. The gate caught the class of bug inside the pipeline instead of at the client. What I'd repeat: autonomy is best spent on mechanisms that keep working when you're not in the room. I didn't use the freedom to build something clever; I used it to make the safe path the default path.”",
+      "tags": [
+        "story",
+        "behavioral",
+        "top-tier"
+      ],
+      "title": "Tell me about a decision you made on your own",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "DAG Factory gates: stop-on-failure as a bounded-risk call",
+      "verify": "Claim only the decision rights you actually had. If stop-on-failure was a team or manager call, say “I pushed for it because…” and name who agreed — precision here is the senior signal.",
+      "alsoFits": [
+        {
+          "label": "A system you built",
+          "id": "story-dag-factory"
+        },
+        {
+          "label": "Pushing back / saying no",
+          "id": "story-saying-no"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“We ran many client deliveries in Airflow, each hand-built, each drifting from the others. There was no single owner of ‘how a delivery should work’ — which meant I had room to define it, and also nobody to blame if the definition was wrong.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“The decision I took on was twofold: standardize deliveries as config-driven DAGs generated from one pattern, and — the part with real consequences — make validation failure stop the delivery. No file goes out when counts or amounts don't reconcile. That's a call that trades lateness against correctness, and I had to be able to defend it the first time it made a delivery late.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I bounded the risk three ways. The pattern itself was conservative: land, transform, validate, deliver, with row counts at every stage, grain checks for fan-out, and explicit filter/dedup/late-row handling, so a stopped delivery came with numbers explaining exactly which stage broke and by how much. The change was reversible — config-driven generation means a bad pattern is one fix, not twenty hand-edits. And the policy was communicated before it bit: a late delivery is a conversation, wrong numbers at a client are a trust event, so we stop and explain rather than ship and apologize.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“It earned its keep when two models disagreed on amounts — DECIMAL(10,2) versus FLOAT rounding differently. The gate caught the class of bug inside the pipeline instead of at the client. What I'd repeat: autonomy is best spent on mechanisms that keep working when you're not in the room. I didn't use the freedom to build something clever; I used it to make the safe path the default path.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Specific to the work, not the brand",
+        "Growth area owned honestly",
+        "No disparagement, no invented passion"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Specific about the work, honest about the growth area, no flattery and no disparaging current work. One sentence tailored per company; the rest is reusable.",
+      "id": "story-why-top-tier",
+      "level": 2,
+      "minutes": 10,
+      "prompt": "Why do you want to work here — and why now?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Say this\n“I've spent my recent years building data platforms for clients across industries — supply chain, healthcare claims, a few others. The domain changes with the client, and that's taught me the patterns deeply: extract semi-structured data once into typed staging, CDC merges with dedupe and delete flags, validation gates that stop bad deliveries. What I haven't had is one product's data at real scale, where I own the consequences of the design for years instead of handing it over.”\n\n“That's the move I want to make now. [One sentence on this company specifically: the system, the scale, or the problem from the posting that you actually want to work on.] My proof points for it: a claims pipeline at 250 GB a day where extract-once staging took the key query from about sixty to fifteen minutes, a Databricks job from over two hours to about forty, and delivery pipelines where reconciliation gates caught real bugs before clients saw them.”\n\n“The honest growth area is streaming at scale — I've operated batch and CDC patterns in production and studied streaming design, and I'd rather say that plainly than dress it up. It's part of why this role, specifically: it's the next layer on top of foundations I can already defend.”\n\nIf they push: “Why leave consulting/client work?”\n“Not leaving it angry — it made me good at walking into an unfamiliar domain and finding the grain, the counts, and the failure modes fast. But there's a ceiling on how deep you go when the domain rotates. I want the version of the job where the 5x problem is mine to design for, not the next client's.”",
+      "tags": [
+        "story",
+        "motivation"
+      ],
+      "title": "Why do you want to work here?",
+      "topic": "Motivation",
+      "track": "Stories",
+      "story": "Client platforms → one product's data at scale",
+      "verify": "Fill the bracketed company sentence per target — their actual scale or system, from the job post or their engineering blog. Generic praise reads as filler.",
+      "alsoFits": [
+        {
+          "label": "Tell me about yourself",
+          "id": "story-intro"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Say this",
+          "paragraphs": [
+            "“I've spent my recent years building data platforms for clients across industries — supply chain, healthcare claims, a few others. The domain changes with the client, and that's taught me the patterns deeply: extract semi-structured data once into typed staging, CDC merges with dedupe and delete flags, validation gates that stop bad deliveries. What I haven't had is one product's data at real scale, where I own the consequences of the design for years instead of handing it over.”",
+            "“That's the move I want to make now. [One sentence on this company specifically: the system, the scale, or the problem from the posting that you actually want to work on.] My proof points for it: a claims pipeline at 250 GB a day where extract-once staging took the key query from about sixty to fifteen minutes, a Databricks job from over two hours to about forty, and delivery pipelines where reconciliation gates caught real bugs before clients saw them.”",
+            "“The honest growth area is streaming at scale — I've operated batch and CDC patterns in production and studied streaming design, and I'd rather say that plainly than dress it up. It's part of why this role, specifically: it's the next layer on top of foundations I can already defend.”"
+          ]
+        },
+        {
+          "heading": "If they push: “Why leave consulting/client work?”",
+          "paragraphs": [
+            "“Not leaving it angry — it made me good at walking into an unfamiliar domain and finding the grain, the counts, and the failure modes fast. But there's a ceiling on how deep you go when the domain rotates. I want the version of the job where the 5x problem is mine to design for, not the next client's.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Real event, ambiguity genuine",
+        "Clarification mechanism concrete",
+        "Course correction shown, not hidden"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Same shipment story, angled at ambiguity: no defined cause, so you turned “slow” into three measurable hypotheses and let stage timings arbitrate.",
+      "id": "story-ambiguity",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a project where the problem was ambiguous or poorly defined. How did you handle it?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“A shipment-tracking job on Databricks had crept past two hours. The problem statement was basically ‘it's slow’ — nested JSON, flattened by grain, and no single obvious culprit. That's the ambiguous kind of problem where the temptation is to start turning Spark knobs and hope.”\n\nTask\n“My job was to turn ‘slow’ into something measurable before changing anything, because with an undefined problem, an unmeasured fix is just a new unknown.”\n\nAction\n“I broke it into hypotheses I could check. Skew: the Spark UI showed a stage where a few tasks ran far longer than the median — uneven partitions, executors idle waiting on stragglers. Grain: row counts around the flattening showed the intermediate was inflated, because exploding nested arrays multiplies rows and our flattened grain was finer than downstream needed. Width: shuffle sizes showed columns being hauled through shuffles that nothing downstream read.”\n\n“Then one fix at a time, each verified against stage timings: fix the grain, prune columns early, broadcast the small side of joins. If a fix didn't move the timing, it didn't stay on faith.”\n\nResult\n“Over two hours to about forty minutes, same output. The method is the part I'd generalize: ambiguity shrinks when you replace opinions with counts. Task-time spread, row counts at each stage, shuffle bytes — those three numbers turned an undefined problem into a checklist. It's the same count-at-every-stage discipline I use in delivery pipelines, pointed at a performance problem instead.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about working through ambiguity",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Databricks shipment job: “it's slow” → measured diagnosis",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "Hardest technical problem",
+          "id": "story-databricks-shipment"
+        },
+        {
+          "label": "Critical feedback",
+          "id": "story-feedback-conflict"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“A shipment-tracking job on Databricks had crept past two hours. The problem statement was basically ‘it's slow’ — nested JSON, flattened by grain, and no single obvious culprit. That's the ambiguous kind of problem where the temptation is to start turning Spark knobs and hope.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My job was to turn ‘slow’ into something measurable before changing anything, because with an undefined problem, an unmeasured fix is just a new unknown.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I broke it into hypotheses I could check. Skew: the Spark UI showed a stage where a few tasks ran far longer than the median — uneven partitions, executors idle waiting on stragglers. Grain: row counts around the flattening showed the intermediate was inflated, because exploding nested arrays multiplies rows and our flattened grain was finer than downstream needed. Width: shuffle sizes showed columns being hauled through shuffles that nothing downstream read.”",
+            "“Then one fix at a time, each verified against stage timings: fix the grain, prune columns early, broadcast the small side of joins. If a fix didn't move the timing, it didn't stay on faith.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Over two hours to about forty minutes, same output. The method is the part I'd generalize: ambiguity shrinks when you replace opinions with counts. Task-time spread, row counts at each stage, shuffle bytes — those three numbers turned an undefined problem into a checklist. It's the same count-at-every-stage discipline I use in delivery pipelines, pointed at a performance problem instead.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Explicit cut list",
+        "Tradeoff communicated proactively",
+        "Retrospective honest"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Same claims story, angled at the cut: extract-once staging over per-query fixes and over a bigger warehouse. The cut list is the story — name what you explicitly did not do.",
+      "id": "story-prioritization",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a time you had too much to do and had to prioritize. What did you cut?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Healthcare claims in Snowflake were growing from about 80 to 250 GB a day, landed as VARIANT JSON that every query re-parsed. The key query was at roughly sixty minutes and getting worse with volume. There were more slow queries than time, and each consumer team felt their own query was the urgent one.”\n\nTask\n“I had to choose where the effort went, and the options were genuinely competing: optimize queries one at a time for whoever shouted loudest, scale up the warehouse to buy speed, or fix the staging layer once.”\n\nAction\n“I ranked by leverage. Per-query fixes help one consumer and leave the parse-per-query cost — and fifteen slightly different definitions of the same field — in place. A bigger warehouse rents speed while keeping the architecture that caused the problem; the bill grows with volume forever. Extracting the VARIANT once in dbt staging into typed columns was the one change that made every consumer faster at once and gave one governed definition per field.”\n\n“So that's what I did, and the cut list was explicit: no per-query heroics, no warehouse upsizing as the answer. Staging extraction with typed casts, not_null tests on the keys because missing JSON fields extract as NULL silently, intermediates ephemeral, marts as tables and dynamic tables.”\n\nResult\n“Sixty minutes to about fifteen, at triple the volume — and the queries I didn't individually optimize got faster anyway. The prioritization principle I'd defend: when everything is slow for the same reason, fix the shared cause even if it's not the loudest ticket. The loudest ticket is a symptom with a stakeholder attached.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about prioritizing under pressure",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Claims pipeline: the one fix that helped every consumer",
+      "verify": "If there was a real deadline or competing demand, name it in the Situation. If not, tell it as the prioritization call it was — don't invent a deadline.",
+      "alsoFits": [
+        {
+          "label": "A project you're proud of",
+          "id": "story-snowflake-variant"
+        },
+        {
+          "label": "Cost vs speed",
+          "id": "story-cost-tradeoff"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Healthcare claims in Snowflake were growing from about 80 to 250 GB a day, landed as VARIANT JSON that every query re-parsed. The key query was at roughly sixty minutes and getting worse with volume. There were more slow queries than time, and each consumer team felt their own query was the urgent one.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“I had to choose where the effort went, and the options were genuinely competing: optimize queries one at a time for whoever shouted loudest, scale up the warehouse to buy speed, or fix the staging layer once.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I ranked by leverage. Per-query fixes help one consumer and leave the parse-per-query cost — and fifteen slightly different definitions of the same field — in place. A bigger warehouse rents speed while keeping the architecture that caused the problem; the bill grows with volume forever. Extracting the VARIANT once in dbt staging into typed columns was the one change that made every consumer faster at once and gave one governed definition per field.”",
+            "“So that's what I did, and the cut list was explicit: no per-query heroics, no warehouse upsizing as the answer. Staging extraction with typed casts, not_null tests on the keys because missing JSON fields extract as NULL silently, intermediates ephemeral, marts as tables and dynamic tables.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Sixty minutes to about fifteen, at triple the volume — and the queries I didn't individually optimize got faster anyway. The prioritization principle I'd defend: when everything is slow for the same reason, fix the shared cause even if it's not the loudest ticket. The loudest ticket is a symptom with a stakeholder attached.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Both sides stated fairly",
+        "Reconciliation evidence",
+        "Governed definition as the ending"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Same amount-mismatch story, angled at the disagreement: both numbers were ‘right’ under their own types. Reconciliation evidence settled it; the governed definition and gate prevented recurrence.",
+      "id": "story-stakeholder-definition",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a time stakeholders disagreed about a metric or a number. How did you resolve it?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Two models in a client delivery were supposed to report the same amount per transaction, and they disagreed — a cent here, a cent there. Each side's logic looked correct in isolation, which is exactly what makes number disagreements hard: nobody's obviously wrong, so it can turn into opinion versus opinion.”\n\nTask\n“My job was to settle it with evidence rather than seniority, and then make sure the definition couldn't drift apart again.”\n\nAction\n“I joined both models on transaction_id and CASE-flagged match versus mismatch, then counted and sampled the disagreements. The pattern was the tell: tiny, cent-level differences — rounding, not business logic and not missing rows. Checking the source data cleared it; comparing how each model carried the amount found it. One side was DECIMAL(10,2), the other FLOAT. Float can't represent most cent values exactly, so both numbers were ‘right’ under their own type definitions, and they rounded apart.”\n\n“That reframed the disagreement: it wasn't whose logic was better, it was that ‘amount’ had two definitions in the system. The resolution was one governed definition — money is DECIMAL end to end, type contracts at the model boundary — encoded in an amount-reconciliation check in the pre-delivery validation gate.”\n\nResult\n“The numbers agreed, and more importantly they can't silently disagree again: if amounts don't reconcile, the delivery stops and we look. The lesson I use in metric disputes generally: first prove whether it's definitional. Reconcile the two numbers row by row, find where they diverge and by how much, and usually the argument dissolves into a definition somebody needs to own.”",
+      "tags": [
+        "story",
+        "behavioral",
+        "metrics"
+      ],
+      "title": "Tell me about a disagreement over the numbers",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Amount mismatch: two models, two answers, one definition",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "A bug you hunted down",
+          "id": "story-amount-mismatch"
+        },
+        {
+          "label": "A failure and what changed",
+          "id": "story-failure"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Two models in a client delivery were supposed to report the same amount per transaction, and they disagreed — a cent here, a cent there. Each side's logic looked correct in isolation, which is exactly what makes number disagreements hard: nobody's obviously wrong, so it can turn into opinion versus opinion.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My job was to settle it with evidence rather than seniority, and then make sure the definition couldn't drift apart again.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I joined both models on transaction_id and CASE-flagged match versus mismatch, then counted and sampled the disagreements. The pattern was the tell: tiny, cent-level differences — rounding, not business logic and not missing rows. Checking the source data cleared it; comparing how each model carried the amount found it. One side was DECIMAL(10,2), the other FLOAT. Float can't represent most cent values exactly, so both numbers were ‘right’ under their own type definitions, and they rounded apart.”",
+            "“That reframed the disagreement: it wasn't whose logic was better, it was that ‘amount’ had two definitions in the system. The resolution was one governed definition — money is DECIMAL end to end, type contracts at the model boundary — encoded in an amount-reconciliation check in the pre-delivery validation gate.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The numbers agreed, and more importantly they can't silently disagree again: if amounts don't reconcile, the delivery stops and we look. The lesson I use in metric disputes generally: first prove whether it's definitional. Reconcile the two numbers row by row, find where they diverge and by how much, and usually the argument dissolves into a definition somebody needs to own.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Starting point honest",
+        "Verification while learning",
+        "Deliverable concrete"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the dbt ramp: honest starting point, first deliverable was the claims staging extraction, correctness verified with tests and reconciliation while still new. ‘Read the docs’ alone is not a method.",
+      "id": "story-learned-fast",
+      "level": 1,
+      "minutes": 10,
+      "prompt": "Tell me about a time you had to learn a new technology quickly and deliver with it.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“[Your honest starting point — e.g. ‘I knew SQL and warehouse modeling, but dbt itself was new to me when the claims pipeline needed rebuilding.’] The claims data was landing in Snowflake as VARIANT JSON, volume growing from about 80 to 250 GB a day, and every query re-parsing the payload. I needed to be productive in dbt on a real pipeline, not a tutorial.”\n\nTask\n“The task was to rebuild that pipeline the dbt way — staging, intermediates, marts, tests — while it was a live system people depended on, and to be able to prove the new version was correct.”\n\nAction\n“I learned by building the smallest real slice first: staging models that extract the VARIANT once into typed columns. That's where the sharp edge was — a missing JSON field extracts as NULL instead of erroring — so not_null tests on the keys went in from the start, and I reconciled counts and amounts against the old pipeline before trusting the new one. Then the rest of the pattern layered on: ephemeral intermediates, marts as tables and dynamic tables, incremental models with is_incremental() and a lookback window once late-arriving data taught me why the lookback exists, and Fivetran ingestion with full refreshes where volume allowed the simplicity.”\n\n“The verification habit is what made learning fast safe: tests on keys and money, reconciliation against known-good output, counts at every stage. When you're new to a tool, you don't trust your own output — you build the checks that would catch you.”\n\nResult\n“The rebuilt pipeline took the key query from about sixty to fifteen minutes at triple the volume, and the dbt pattern — staging extracts once, tests guard the boundary, incremental with lookback — became my default architecture. What I'd do differently learning the next tool: same thing. Smallest real slice, verification before confidence.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about learning a technology fast",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "dbt pattern: staging, incremental, tests — learned by shipping",
+      "verify": "Adjust the starting point and timeline to what's true — how new dbt actually was to you, and what you built first. Keep the verification spine; it's the credible part.",
+      "alsoFits": [
+        {
+          "label": "A project you're proud of",
+          "id": "story-snowflake-variant"
+        },
+        {
+          "label": "Cost vs speed",
+          "id": "story-cost-tradeoff"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“[Your honest starting point — e.g. ‘I knew SQL and warehouse modeling, but dbt itself was new to me when the claims pipeline needed rebuilding.’] The claims data was landing in Snowflake as VARIANT JSON, volume growing from about 80 to 250 GB a day, and every query re-parsing the payload. I needed to be productive in dbt on a real pipeline, not a tutorial.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“The task was to rebuild that pipeline the dbt way — staging, intermediates, marts, tests — while it was a live system people depended on, and to be able to prove the new version was correct.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“I learned by building the smallest real slice first: staging models that extract the VARIANT once into typed columns. That's where the sharp edge was — a missing JSON field extracts as NULL instead of erroring — so not_null tests on the keys went in from the start, and I reconciled counts and amounts against the old pipeline before trusting the new one. Then the rest of the pattern layered on: ephemeral intermediates, marts as tables and dynamic tables, incremental models with is_incremental() and a lookback window once late-arriving data taught me why the lookback exists, and Fivetran ingestion with full refreshes where volume allowed the simplicity.”",
+            "“The verification habit is what made learning fast safe: tests on keys and money, reconciliation against known-good output, counts at every stage. When you're new to a tool, you don't trust your own output — you build the checks that would catch you.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The rebuilt pipeline took the key query from about sixty to fifteen minutes at triple the volume, and the dbt pattern — staging extracts once, tests guard the boundary, incremental with lookback — became my default architecture. What I'd do differently learning the next tool: same thing. Smallest real slice, verification before confidence.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Risk quantified, not vibes",
+        "Alternative offered",
+        "Honest ending either way"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the validation-gate story as the principled no: quantified risk, an alternative offered (stop, explain with counts, fix, redeliver), relationship intact because the numbers did the arguing.",
+      "id": "story-saying-no",
+      "level": 3,
+      "minutes": 12,
+      "prompt": "Tell me about a time you pushed back on a request or said no. How did you handle it?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“In our Airflow client deliveries, there was always pressure to get the file out on schedule — that's the job. The request I pushed back on, as a standing policy, was shipping when validation didn't reconcile: counts that didn't tie stage to stage, or amounts that disagreed between models.”\n\nTask\n“My position was that a delivery with unreconciled numbers doesn't go out, full stop. I had to make that defensible to people whose deadline it affected, not just technically correct.”\n\nAction\n“The framing that worked was quantified risk plus an alternative. The risk: wrong numbers at a client are a trust event — they make decisions on them, and the correction conversation is far worse than a late conversation. We had a concrete case: two models disagreeing on amounts because one was DECIMAL(10,2) and the other FLOAT. Shipping that would have meant a client reconciling our cents for us.”\n\n“The alternative I offered instead of just ‘no’: the gate stops the delivery, and because we count at every stage, the stop comes with a diagnosis — which stage broke, by how many rows or how much money — plus the fix and a redelivery we can prove is complete. Nobody gets a bare refusal; they get numbers and a plan.”\n\nResult\n“The policy held, and it changed the conversation from ‘can we ship anyway?’ to ‘what do the counts say?’ That's the kind of no I believe in: not refusal as ego, but a mechanism that makes the safe path the easy path, with evidence attached. If I'd been overruled, I'd have wanted the override in writing with the risk stated — that's the other half of pushing back professionally.”",
+      "tags": [
+        "story",
+        "behavioral",
+        "top-tier"
+      ],
+      "title": "Tell me about pushing back on a request",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Stop-on-failure gate: refusing to ship wrong numbers",
+      "verify": "If a specific person pressured a specific delivery, name that instance. Otherwise tell the policy version below — don't invent a confrontation.",
+      "alsoFits": [
+        {
+          "label": "A system you built",
+          "id": "story-dag-factory"
+        },
+        {
+          "label": "Freedom and responsibility",
+          "id": "story-freedom-responsibility"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“In our Airflow client deliveries, there was always pressure to get the file out on schedule — that's the job. The request I pushed back on, as a standing policy, was shipping when validation didn't reconcile: counts that didn't tie stage to stage, or amounts that disagreed between models.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My position was that a delivery with unreconciled numbers doesn't go out, full stop. I had to make that defensible to people whose deadline it affected, not just technically correct.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“The framing that worked was quantified risk plus an alternative. The risk: wrong numbers at a client are a trust event — they make decisions on them, and the correction conversation is far worse than a late conversation. We had a concrete case: two models disagreeing on amounts because one was DECIMAL(10,2) and the other FLOAT. Shipping that would have meant a client reconciling our cents for us.”",
+            "“The alternative I offered instead of just ‘no’: the gate stops the delivery, and because we count at every stage, the stop comes with a diagnosis — which stage broke, by how many rows or how much money — plus the fix and a redelivery we can prove is complete. Nobody gets a bare refusal; they get numbers and a plan.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The policy held, and it changed the conversation from ‘can we ship anyway?’ to ‘what do the counts say?’ That's the kind of no I believe in: not refusal as ego, but a mechanism that makes the safe path the easy path, with evidence attached. If I'd been overruled, I'd have wanted the override in writing with the risk stated — that's the other half of pushing back professionally.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Interface/contract concrete",
+        "Other team credited",
+        "Friction not airbrushed out"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Tell the DAG Factory story angled at the interface: config contract, shared gates, stop-on-failure as a shared agreement. Credit the other side specifically; solo-hero framing fails this prompt.",
+      "id": "story-collaboration",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a time you had to collaborate with another team to get something done.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Our Airflow client deliveries all had the same shape — land, transform, validate, deliver — but each was hand-built, so each drifted. [The teams involved: who built deliveries, who consumed them, who owned the client relationship.] The friction was predictable: a check existed in one pipeline and not another, and when a delivery was late or wrong, nobody could say exactly what had been validated.”\n\nTask\n“The shared goal was deliveries that were consistent and provably correct. My part was the pattern; making it stick was a collaboration problem, because a standard nobody else agrees to is just one person's habit.”\n\nAction\n“We made the interface explicit. Deliveries became config-driven DAGs generated by a factory — the contract between teams was the config and the stage definitions, not tribal knowledge. Validation gates were part of the pattern: row counts at every stage, grain checks for fan-out, filter/dedup/late-row handling, amount reconciliation before delivery. And stop-on-failure was a shared agreement, negotiated in advance: if counts or amounts don't reconcile, the file doesn't go out, and the counts say why.”\n\n“[The friction point you actually remember, and how it resolved.] The credit side matters too: [what the other team brought — client context, source-system knowledge, review] is what made the pattern match reality instead of my assumptions.”\n\nResult\n“The result was that ‘what does this delivery validate?’ became a question with a concrete answer, and bad data got caught inside the pipeline — including an amount mismatch, DECIMAL(10,2) versus FLOAT, that the reconciliation gate surfaced. What I'd formalize earlier next time: the contract and the failure policy, in writing, before the first delivery depends on them. Interfaces agreed under no pressure hold up under pressure.”",
+      "tags": [
+        "story",
+        "behavioral"
+      ],
+      "title": "Tell me about collaborating across teams",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "DAG Factory: one pattern many deliveries depend on",
+      "verify": "Name the actual teams/people and one real friction point if you have them. The bracketed slots are yours to fill — don't invent teammates or meetings.",
+      "alsoFits": [
+        {
+          "label": "A system you built",
+          "id": "story-dag-factory"
+        },
+        {
+          "label": "Critical feedback",
+          "id": "story-feedback-conflict"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Our Airflow client deliveries all had the same shape — land, transform, validate, deliver — but each was hand-built, so each drifted. [The teams involved: who built deliveries, who consumed them, who owned the client relationship.] The friction was predictable: a check existed in one pipeline and not another, and when a delivery was late or wrong, nobody could say exactly what had been validated.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“The shared goal was deliveries that were consistent and provably correct. My part was the pattern; making it stick was a collaboration problem, because a standard nobody else agrees to is just one person's habit.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“We made the interface explicit. Deliveries became config-driven DAGs generated by a factory — the contract between teams was the config and the stage definitions, not tribal knowledge. Validation gates were part of the pattern: row counts at every stage, grain checks for fan-out, filter/dedup/late-row handling, amount reconciliation before delivery. And stop-on-failure was a shared agreement, negotiated in advance: if counts or amounts don't reconcile, the file doesn't go out, and the counts say why.”",
+            "“[The friction point you actually remember, and how it resolved.] The credit side matters too: [what the other team brought — client context, source-system knowledge, review] is what made the pattern match reality instead of my assumptions.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“The result was that ‘what does this delivery validate?’ became a question with a concrete answer, and bad data got caught inside the pipeline — including an amount mismatch, DECIMAL(10,2) versus FLOAT, that the reconciliation gate surfaced. What I'd formalize earlier next time: the contract and the failure policy, in writing, before the first delivery depends on them. Interfaces agreed under no pressure hold up under pressure.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Detection path honest",
+        "Proactive communication shown",
+        "Experience boundary stated if applicable"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Same amount-mismatch story, angled at detection and communication: what failed, what's affected, what you've proven about the fix — in that order, with numbers, before consumers discover it themselves.",
+      "id": "story-incident-comms",
+      "level": 2,
+      "minutes": 12,
+      "prompt": "Tell me about a production incident you handled. How did you communicate during it?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“In a client delivery on Airflow, two models that should have agreed on amount per transaction didn't — cent-level disagreements. [How it surfaced and who was affected.] Amounts are the worst thing to be wrong about quietly, because consumers make decisions on them.”\n\nTask\n“I owned two things at once: find the root cause, and make sure the people depending on that delivery heard it from us first — what failed, what was affected, and what we'd proven — before they discovered it in their own reconciliation.”\n\nAction\n“On the technical side: joined both models on transaction_id, CASE-flagged match versus mismatch, counted and sampled. Cent-level pattern meant rounding, not logic. Source data was clean; the types weren't — DECIMAL(10,2) on one side, FLOAT on the other, rounding apart. [The comms cadence you actually ran: who got the first message, what it said, how often you updated.] The spine of every update was the same three beats: what failed, what's affected, what we've proven about the fix — with counts, not adjectives.”\n\n“And the delivery did not go out unreconciled. Stop-on-failure was the policy: late with an explanation beats on-time with wrong money.”\n\nResult\n“Root cause fixed by aligning types, and prevention encoded as mechanism: money DECIMAL end to end, type contracts at boundaries, amount reconciliation in the pre-delivery gate. The incident lesson I'd name: in a data incident, communication is a deliverable. The counts are what make it credible — ‘we're looking into it’ is noise; ‘these transactions, off by this much, caused by this, gate now prevents it’ is trust.”",
+      "tags": [
+        "story",
+        "behavioral",
+        "incident"
+      ],
+      "title": "Tell me about handling a production incident",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Amount mismatch, told as the incident + comms spine",
+      "verify": "Fill who heard what and when from memory. If you never owned on-call, say that boundary plainly and tell this as the closest real incident — that honesty is graded well.",
+      "alsoFits": [
+        {
+          "label": "A bug you hunted down",
+          "id": "story-amount-mismatch"
+        },
+        {
+          "label": "A failure and what changed",
+          "id": "story-failure"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“In a client delivery on Airflow, two models that should have agreed on amount per transaction didn't — cent-level disagreements. [How it surfaced and who was affected.] Amounts are the worst thing to be wrong about quietly, because consumers make decisions on them.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“I owned two things at once: find the root cause, and make sure the people depending on that delivery heard it from us first — what failed, what was affected, and what we'd proven — before they discovered it in their own reconciliation.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“On the technical side: joined both models on transaction_id, CASE-flagged match versus mismatch, counted and sampled. Cent-level pattern meant rounding, not logic. Source data was clean; the types weren't — DECIMAL(10,2) on one side, FLOAT on the other, rounding apart. [The comms cadence you actually ran: who got the first message, what it said, how often you updated.] The spine of every update was the same three beats: what failed, what's affected, what we've proven about the fix — with counts, not adjectives.”",
+            "“And the delivery did not go out unreconciled. Stop-on-failure was the policy: late with an explanation beats on-time with wrong money.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Root cause fixed by aligning types, and prevention encoded as mechanism: money DECIMAL end to end, type contracts at boundaries, amount reconciliation in the pre-delivery gate. The incident lesson I'd name: in a data incident, communication is a deliverable. The counts are what make it credible — ‘we're looking into it’ is noise; ‘these transactions, off by this much, caused by this, gate now prevents it’ is trust.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Options compared, not just chosen one",
+        "Estimates labeled as estimates",
+        "Revisit trigger named"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Two real tradeoffs, one story: renting warehouse speed vs fixing staging (claims), and paying full-refresh compute for correctness where volume allows (Fivetran/dbt). Estimates labeled as estimates; no invented bill numbers.",
+      "id": "story-cost-tradeoff",
+      "level": 2,
+      "minutes": 11,
+      "prompt": "Tell me about a decision where you had to trade off cost against speed or simplicity.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Healthcare claims in Snowflake, landing as VARIANT JSON, growing from about 80 to 250 GB a day, key query at roughly sixty minutes because every query re-parsed the payload. The fast, expensive option was on the table: scale up the warehouse and buy our way back to acceptable runtimes.”\n\nTask\n“The decision was where to spend: compute, forever, to tolerate the architecture — or engineering effort, once, to fix it. And the same shape of decision showed up in reverse elsewhere in my stack, which is why I think about it as a principle rather than a one-off.”\n\nAction\n“On the claims side, a bigger warehouse rents speed while keeping parse-per-query cost and fifteen definitions of the same field; the bill grows with volume and the problem never leaves. Extracting the VARIANT once in dbt staging into typed columns cost a rebuild and bought pruning, consistency, and speed for every consumer at once. I chose the architecture fix.”\n\n“The reverse case: Fivetran ingestion with dbt full refreshes. There, I happily pay compute for correctness and simplicity while volume allows — a full refresh has no incremental state to corrupt, no late-data edge cases — and move to incremental merges with a lookback window when volume justifies the complexity. Same principle, opposite answer: spend where it buys correctness, not where it hides architecture.”\n\nResult\n“Claims: sixty minutes to about fifteen at triple the volume, without renting a bigger warehouse to parse JSON. The revisit trigger is explicit in both directions — when full refresh stops fitting the window, go incremental; when a query is slow because of shape, fix the shape before the size. Cost decisions should come with the condition that would change them.”",
+      "tags": [
+        "story",
+        "cost"
+      ],
+      "title": "Tell me about a cost vs speed tradeoff",
+      "topic": "Performance",
+      "track": "Stories",
+      "story": "Bigger warehouse vs extract-once; full refresh vs incremental",
+      "verify": null,
+      "alsoFits": [
+        {
+          "label": "A project you're proud of",
+          "id": "story-snowflake-variant"
+        },
+        {
+          "label": "Prioritizing under pressure",
+          "id": "story-prioritization"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Healthcare claims in Snowflake, landing as VARIANT JSON, growing from about 80 to 250 GB a day, key query at roughly sixty minutes because every query re-parsed the payload. The fast, expensive option was on the table: scale up the warehouse and buy our way back to acceptable runtimes.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“The decision was where to spend: compute, forever, to tolerate the architecture — or engineering effort, once, to fix it. And the same shape of decision showed up in reverse elsewhere in my stack, which is why I think about it as a principle rather than a one-off.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“On the claims side, a bigger warehouse rents speed while keeping parse-per-query cost and fifteen definitions of the same field; the bill grows with volume and the problem never leaves. Extracting the VARIANT once in dbt staging into typed columns cost a rebuild and bought pruning, consistency, and speed for every consumer at once. I chose the architecture fix.”",
+            "“The reverse case: Fivetran ingestion with dbt full refreshes. There, I happily pay compute for correctness and simplicity while volume allows — a full refresh has no incremental state to corrupt, no late-data edge cases — and move to incremental merges with a lookback window when volume justifies the complexity. Same principle, opposite answer: spend where it buys correctness, not where it hides architecture.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Claims: sixty minutes to about fifteen at triple the volume, without renting a bigger warehouse to parse JSON. The revisit trigger is explicit in both directions — when full refresh stops fitting the window, go incremental; when a query is slow because of shape, fix the shape before the size. Cost decisions should come with the condition that would change them.”"
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "Questions reveal working reality",
+        "Two tailored per company",
+        "Walk-away criteria decided beforehand"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "Ask questions that reveal how the team actually works, grounded in systems you've operated — CDC merges, validation gates, incremental vs full refresh. Tailor two per company. Decide walk-away signals in advance.",
+      "id": "story-questions-to-ask",
+      "level": 1,
+      "minutes": 8,
+      "prompt": "What questions do you have for us?",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Ask these — in your own words\n“How does data-quality ownership work here — who gets paged when numbers are wrong, and where do validation gates sit before data reaches consumers? In my delivery pipelines, counts at every stage and a stop-on-failure gate were the difference between catching bugs and shipping them, so I'm curious what your equivalent looks like.”\n\n“What does on-call look like for this team — rotation, alert volume, and can you tell me about a recent incident and what changed after it?”\n\n“How do you handle CDC and late data — merge patterns, dedupe by key, delete handling, lookback windows? And where's the line between incremental and full refresh in your dbt or Spark jobs?”\n\n“What's settled in the stack and what's genuinely up for change? If I thought staging should extract semi-structured data once instead of parsing per query, how would that decision get made?”\n\n“What does success in this role look like at six months, and what's the biggest data pain the team has right now — the one this hire is really for?”\n\nWhat you're listening for\nReliability culture with mechanisms behind it (gates, reconciliation, owners) versus vibes. Whether the role builds systems or babysits them. Whether ‘scale’ answers come with numbers. Remote scope and on-call load are legitimate screens — ask early, politely, and treat evasive answers as answers.",
+      "tags": [
+        "story",
+        "interview-questions"
+      ],
+      "title": "What questions do you have for us?",
+      "topic": "Motivation",
+      "track": "Stories",
+      "story": "Five peer questions grounded in your real stack",
+      "verify": "Pick your walk-away criteria before the loop (on-call load, remote scope, build-vs-babysit) so you recognize them in the answers.",
+      "alsoFits": [
+        {
+          "label": "Why this company / why now",
+          "id": "story-why-top-tier"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Ask these — in your own words",
+          "paragraphs": [
+            "“How does data-quality ownership work here — who gets paged when numbers are wrong, and where do validation gates sit before data reaches consumers? In my delivery pipelines, counts at every stage and a stop-on-failure gate were the difference between catching bugs and shipping them, so I'm curious what your equivalent looks like.”",
+            "“What does on-call look like for this team — rotation, alert volume, and can you tell me about a recent incident and what changed after it?”",
+            "“How do you handle CDC and late data — merge patterns, dedupe by key, delete handling, lookback windows? And where's the line between incremental and full refresh in your dbt or Spark jobs?”",
+            "“What's settled in the stack and what's genuinely up for change? If I thought staging should extract semi-structured data once instead of parsing per query, how would that decision get made?”",
+            "“What does success in this role look like at six months, and what's the biggest data pain the team has right now — the one this hire is really for?”"
+          ]
+        },
+        {
+          "heading": "What you're listening for",
+          "paragraphs": [
+            "Reliability culture with mechanisms behind it (gates, reconciliation, owners) versus vibes. Whether the role builds systems or babysits them. Whether ‘scale’ answers come with numbers. Remote scope and on-call load are legitimate screens — ask early, politely, and treat evasive answers as answers."
+          ]
+        }
+      ]
+    },
+    {
+      "anchor": "Story scaffold",
+      "checks": [
+        "One project, full depth: alternatives rejected with reasons",
+        "Every number defensible; approximations labeled",
+        "Measurement method stated, not just results",
+        "Failure/surprise and 5x plan included unprompted"
+      ],
+      "context": null,
+      "followUp": null,
+      "hint": "One project, every layer. Measurement story matters as much as the fix. Rejected alternatives named unprompted is the senior signal. Every number defensible; approximations said as approximate.",
+      "id": "story-tt-bar-raiser",
+      "level": 3,
+      "minutes": 25,
+      "prompt": "Pick one project and take me deep. I want the problem, the alternatives you rejected, your specific decisions, how you measured the result, and what you'd do at 5x.",
+      "script": null,
+      "scriptKind": "star",
+      "solution": "Situation\n“Healthcare claims landed in Snowflake as nested JSON in a VARIANT column — encounter inside the claim, provider and patient inside the encounter, services as an array. Every downstream query re-parsed that JSON for the same fields. Volume grew from about 80 to 250 GB a day, and the key query degraded to roughly sixty minutes. The stakes weren't just runtime: fifteen queries each defining provider_id by its own path expression is fifteen chances for definitions to drift.”\n\nTask\n“My task was to fix the performance without renting our way out, and to make the definitions governable. Two alternatives I rejected explicitly. A bigger warehouse: rents speed, keeps parse-per-query cost, and the bill scales with volume forever. Per-query optimization: fixes one consumer, leaves fourteen others parsing JSON and drifting. Both treat symptoms.”\n\nAction\n“The decision: extract once, at the boundary, in dbt staging — typed columns, real casts, plain names. Intermediates ephemeral or views; marts tables and dynamic tables; incremental models with is_incremental() and a lookback window for late claims. The guard I added from a scar: a missing JSON field extracts as NULL, not an error, so not_null and unique tests on the staging keys are load-bearing — a source rename must fail loudly, not silently zero a column. Around it, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, stop-on-failure.”\n\n“Measurement: query timings before and after on comparable data, at stated volume. Sixty to about fifteen minutes while volume tripled — and I say ‘about’ because they are about. Attribution is one change at a time, measured each; that's how I know the staging extraction, not noise, did it.”\n\nResult\n“Result: ~60 → ~15 minutes at 80 → 250 GB/day, every consumer faster at once, one governed definition per field. Surprises along the way: silent NULLs from missing fields, and late data breaking naive incremental filters until the lookback window went in.”\n\n“At 5x: cluster staging on the real filter columns, incremental merges over full refresh where volume justifies it, workload isolation so backfills can't starve delivery queries, cost per consumer tracked. What I'd do differently: validation gates and tests from day one, not after the first silent-NULL scare. And to be precise about my role: [your decisions] were mine; [the rest] was the team's — I'd rather draw that line accurately than claim the whole thing.”",
+      "tags": [
+        "top-tier-set",
+        "netflix-airbnb-bar",
+        "deep-dive",
+        "bar-raiser"
+      ],
+      "title": "Bar-raiser deep dive: one project, 45 minutes",
+      "topic": "Behavioral",
+      "track": "Stories",
+      "story": "Claims pipeline, full depth: 80 → 250 GB/day, 60 → 15 min",
+      "verify": "Your role versus the team's: claim your decisions precisely, credit the rest. Attribution: one change at a time, measured each — that's how you know the improvement was yours.",
+      "alsoFits": [
+        {
+          "label": "A project you're proud of",
+          "id": "story-snowflake-variant"
+        },
+        {
+          "label": "Cost vs speed",
+          "id": "story-cost-tradeoff"
+        }
+      ],
+      "storySections": [
+        {
+          "heading": "Situation",
+          "paragraphs": [
+            "“Healthcare claims landed in Snowflake as nested JSON in a VARIANT column — encounter inside the claim, provider and patient inside the encounter, services as an array. Every downstream query re-parsed that JSON for the same fields. Volume grew from about 80 to 250 GB a day, and the key query degraded to roughly sixty minutes. The stakes weren't just runtime: fifteen queries each defining provider_id by its own path expression is fifteen chances for definitions to drift.”"
+          ]
+        },
+        {
+          "heading": "Task",
+          "paragraphs": [
+            "“My task was to fix the performance without renting our way out, and to make the definitions governable. Two alternatives I rejected explicitly. A bigger warehouse: rents speed, keeps parse-per-query cost, and the bill scales with volume forever. Per-query optimization: fixes one consumer, leaves fourteen others parsing JSON and drifting. Both treat symptoms.”"
+          ]
+        },
+        {
+          "heading": "Action",
+          "paragraphs": [
+            "“The decision: extract once, at the boundary, in dbt staging — typed columns, real casts, plain names. Intermediates ephemeral or views; marts tables and dynamic tables; incremental models with is_incremental() and a lookback window for late claims. The guard I added from a scar: a missing JSON field extracts as NULL, not an error, so not_null and unique tests on the staging keys are load-bearing — a source rename must fail loudly, not silently zero a column. Around it, the reliability pattern I run everywhere: counts at every stage, reconciliation before delivery, stop-on-failure.”",
+            "“Measurement: query timings before and after on comparable data, at stated volume. Sixty to about fifteen minutes while volume tripled — and I say ‘about’ because they are about. Attribution is one change at a time, measured each; that's how I know the staging extraction, not noise, did it.”"
+          ]
+        },
+        {
+          "heading": "Result",
+          "paragraphs": [
+            "“Result: ~60 → ~15 minutes at 80 → 250 GB/day, every consumer faster at once, one governed definition per field. Surprises along the way: silent NULLs from missing fields, and late data breaking naive incremental filters until the lookback window went in.”",
+            "“At 5x: cluster staging on the real filter columns, incremental merges over full refresh where volume justifies it, workload isolation so backfills can't starve delivery queries, cost per consumer tracked. What I'd do differently: validation gates and tests from day one, not after the first silent-NULL scare. And to be precise about my role: [your decisions] were mine; [the rest] was the team's — I'd rather draw that line accurately than claim the whole thing.”"
+          ]
+        }
+      ]
+    }
+  ],
+  "generator": {
+    "followUps": [
+      "What would you do differently? — a real, specific answer tied to the story (earlier validation gate, measure before optimizing), not generic humility.",
+      "How did you measure that? — the exact numbers and where they came from; if a number is approximate, say 'about' and mean it.",
+      "What was your role versus the team's? — claim your part precisely and credit the rest; precision here is what makes the whole story believable."
+    ],
+    "topicTalk": {
+      "Stories:Behavioral": "Behavioral answers: a real situation, my specific action — not the team's — the result, and what changed afterward. Short enough to hold attention, concrete enough to survive follow-ups."
+    },
+    "trackOpen": [
+      "I'll tell it as situation, what I measured or decided, the action, and the result — with the numbers I can actually defend.",
+      "Let me give you the short version first, then the detail, and I'll keep the claims to what I actually did."
+    ]
+  },
+  "track": "Stories"
+}
